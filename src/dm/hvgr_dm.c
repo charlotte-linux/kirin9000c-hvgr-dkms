@@ -155,6 +155,35 @@ static long hvgr_ioctl(struct file *kfile, unsigned int cmd, unsigned long arg)
 	if (hvgr_test_ioctl_cfg(ctx) != 0)
 		hvgr_err(ctx->gdev, HVGR_DM, "[test]ctx_%u Driver NO configure.", ctx->id);
 
+	/*
+	 * Compatibility with B250 UMD (libGFX_hisi.so.0.8.0) pre-configure and
+	 * post-deconfigure reserved-VA query ioctl: _IOWR(0x53, 14, 16 bytes).
+	 */
+	if (cmd == _IOWR(HVGR_IOCTL_MODULE_MEM, 14u, uint64_t[2])) {
+		uint64_t para[2] = { 0, 0 };
+
+		if (copy_from_user(para, (void __user *)arg, sizeof(para))) {
+			ret = -EFAULT;
+			goto exit;
+		}
+		if (para[0] == 1u) {
+			para[0] = 0;
+			para[1] = 1u;
+		} else if (para[0] == 2u) {
+			para[0] = ((uint64_t)ctx->same_va_4g_base_page) << 32;
+			para[1] = 0;
+		} else {
+			para[0] = 0;
+			para[1] = 0;
+		}
+		if (copy_to_user((void __user *)arg, para, sizeof(para))) {
+			ret = -EFAULT;
+			goto exit;
+		}
+		ret = 0;
+		goto exit;
+	}
+
 	switch (cmd) {
 	case HVGR_IOCTL_VERSION:
 		hvgr_ioctl_handle_r(ctx, HVGR_IOCTL_VERSION,

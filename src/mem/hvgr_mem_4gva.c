@@ -22,7 +22,7 @@
 #include "hvgr_log_api.h"
 
 /* Reserve 4G va under 4G * HVGR_MEM_4GVA_BASE_MAX */
-#define HVGR_MEM_4GVA_BASE_MAX	100
+#define HVGR_MEM_4GVA_BASE_MAX	256
 
 struct hvgr_mem_4gva_cb {
 	struct vm_area_struct *vma;
