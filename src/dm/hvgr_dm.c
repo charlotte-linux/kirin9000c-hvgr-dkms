@@ -603,11 +603,9 @@ int hvgr_device_probe(struct hvgr_device *gdev)
 	hvgr_change_mode(gdev);
 
 	/* All module init. */
-	dev_err(gdev->dev, "hvgr-trace: hvgr_module_init enter\n");
 	ret = hvgr_module_init(gdev, &step);
 	if (ret != 0)
 		goto probe_fail;
-	dev_err(gdev->dev, "hvgr-trace: hvgr_module_init OK -> misc_register\n");
 
 	/* Register GPU device to kernel. */
 	ret = hvgr_misc_register(gdev);
@@ -617,7 +615,6 @@ int hvgr_device_probe(struct hvgr_device *gdev)
 	}
 
 	/* GPU Buck off */
-	dev_err(gdev->dev, "hvgr-trace: misc_register OK -> gpu_access_disable\n");
 	ret = hvgr_pm_gpu_access_disable(gdev);
 	if (ret != 0) {
 		hvgr_err(gdev, HVGR_DM, "%s hvgr_pm_gpu_access_disable failed %d", __func__, ret);
@@ -625,9 +622,8 @@ int hvgr_device_probe(struct hvgr_device *gdev)
 	}
 
 	g_gpu_counter++;
-	dev_err(gdev->dev, "hvgr-trace: calling hvgr_power_on_gpu\n");
 	hvgr_power_on_gpu(gdev);
-	dev_err(gdev->dev, "hvgr-trace: hvgr_device_probe COMPLETE!\n");
+	dev_info(gdev->dev, "registered /dev/%s (Maleoon 910 ready)\n", gdev->devname);
 	return 0;
 
 buck_off_fail:
