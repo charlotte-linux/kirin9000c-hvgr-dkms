@@ -26,7 +26,8 @@
 	(HVGR_MEM_ATTR_COHERENT_SYSTEM | HVGR_MEM_ATTR_COHERENT_LOCAL | \
 	HVGR_MEM_ATTR_COHERENT_SYS_REQ)
 
-#define HVGR_MEM_BITMAP_BASE_OFFSET ((u64)4u << 12)
+#define HVGR_MEM_4GVA_MMAP_PGOFF    3UL
+#define HVGR_MEM_BITMAP_BASE_OFFSET ((u64)5u << 12)
 
 struct hvgr_setup_cpu_mmu_paras {
 	unsigned long addr;
@@ -60,6 +61,10 @@ bool hvgr_mem_alloc_pages(struct hvgr_mem_area * const area);
 bool hvgr_mem_free_pages(struct hvgr_mem_area * const area);
 
 uint64_t hvgr_mem_alloc_va(struct hvgr_mem_area * const area, bool need_map);
+
+uint64_t hvgr_mem_alloc_mmap_offset(struct hvgr_mem_area * const area);
+
+void hvgr_mem_remove_pend_area(struct hvgr_ctx *ctx, struct hvgr_mem_area * const area);
 
 bool hvgr_mem_free_va(struct hvgr_mem_area * const area);
 

@@ -45,7 +45,7 @@ static bool hvgr_mem_driver_alloc(struct hvgr_mem_zone * const zone,
 		return false;
 	}
 
-	area->uva = hvgr_mem_alloc_va(area, true);
+	area->uva = hvgr_mem_alloc_mmap_offset(area);
 	if (area->uva == 0) {
 		hvgr_err(ctx->gdev, HVGR_MEM, "ctx_%u drv alloc va FAIL. %lu/%lu",
 			ctx->id, area->pages, area->max_pages);

@@ -161,21 +161,37 @@ static long hvgr_ioctl(struct file *kfile, unsigned int cmd, unsigned long arg)
 	 */
 	if (cmd == _IOWR(HVGR_IOCTL_MODULE_MEM, 14u, uint64_t[2])) {
 		uint64_t para[2] = { 0, 0 };
+		struct hvgr_mem_process_res_cb *res_cb = NULL;
 
 		if (copy_from_user(para, (void __user *)arg, sizeof(para))) {
 			ret = -EFAULT;
 			goto exit;
 		}
+		mutex_lock(&ctx->gdev->mem_dev.mem_process_res_lock);
+		res_cb = ctx->mem_ctx.reserve_cb;
 		if (para[0] == 1u) {
-			para[0] = 0;
-			para[1] = 1u;
+			if (res_cb != NULL && res_cb->rsv_4g_uva != 0) {
+				para[0] = res_cb->rsv_4g_uva;
+				para[1] = 0;
+			} else {
+				para[0] = 0;
+				para[1] = 1u;
+			}
 		} else if (para[0] == 2u) {
-			para[0] = ((uint64_t)ctx->same_va_4g_base_page) << 32;
-			para[1] = 0;
+			if (res_cb != NULL && res_cb->mem_4gva == NULL &&
+			    res_cb->rsv_4g_uva != 0) {
+				para[0] = res_cb->rsv_4g_uva;
+				res_cb->rsv_4g_uva = 0;
+				para[1] = 0;
+			} else {
+				para[0] = 0;
+				para[1] = 0;
+			}
 		} else {
 			para[0] = 0;
 			para[1] = 0;
 		}
+		mutex_unlock(&ctx->gdev->mem_dev.mem_process_res_lock);
 		if (copy_to_user((void __user *)arg, para, sizeof(para))) {
 			ret = -EFAULT;
 			goto exit;
@@ -338,6 +354,24 @@ unsigned long hvgr_get_unmapped_area(struct file *filp, unsigned long addr, unsi
 	/* do not allow fixed address */
 	if (flags & MAP_FIXED)
 		return -EINVAL;
+
+	/* B250 UMD 4GVA reservation (off=0x3000, len=4 GiB): align to 4 GiB */
+	if (pgoff == 3UL && len == (1UL << 32)) {
+		unsigned long idx;
+
+		for (idx = 111; idx >= 1; idx--) {
+			unsigned long hint = idx << 32;
+			unsigned long uva;
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 10, 0)
+			uva = mm_get_unmapped_area(current->mm, filp, hint, len, pgoff, flags);
+#else
+			uva = current->mm->get_unmapped_area(filp, hint, len, pgoff, flags);
+#endif
+			if (!IS_ERR_VALUE(uva) && uva == hint)
+				return uva;
+		}
+		return -ENOMEM;
+	}
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 10, 0)
 	return mm_get_unmapped_area(current->mm, filp, addr, len, pgoff, flags);
 #else

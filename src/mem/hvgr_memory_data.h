@@ -243,6 +243,7 @@ struct hvgr_mem_process_res_cb {
 	atomic_t ref_cnt;
 	void *mem_4gva;
 	void *mem_replay;
+	uint64_t rsv_4g_uva;
 };
 
 #ifdef HVGR_FEATURE_SYSTEM_CACHE

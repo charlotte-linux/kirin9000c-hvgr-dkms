@@ -38,6 +38,9 @@ HVGR_STATIC uint64_t HVGR_WEAK hvgr_mem_4gva_find_reserve(struct hvgr_mem_ctx * 
 
 	/* Reserve memory range for 4G VA */
 	ctx = container_of(pmem, struct hvgr_ctx, mem_ctx);
+	if (pmem->reserve_cb != NULL && pmem->reserve_cb->rsv_4g_uva != 0)
+		return pmem->reserve_cb->rsv_4g_uva;
+
 	for (idx = 1; idx < HVGR_MEM_4GVA_BASE_MAX; idx++) {
 		uva = vm_mmap(ctx->kfile, idx * HVGR_4GVA_SIZE_4G,
 			HVGR_4GVA_SIZE_4G, PROT_NONE, MAP_SHARED, 0);
@@ -144,7 +147,8 @@ HVGR_STATIC void HVGR_WEAK hvgr_mem_4gva_put_reserve(struct hvgr_mem_ctx * const
 
 	if (hvgr_mem_mm_is_valid(pmem)) {
 		uva = mem_4gva->va_space.start;
-		(void)hvgr_mem_vm_munmap(uva, HVGR_4GVA_SIZE_4G);
+		if (pmem->reserve_cb == NULL || pmem->reserve_cb->rsv_4g_uva != uva)
+			(void)hvgr_mem_vm_munmap(uva, HVGR_4GVA_SIZE_4G);
 	}
 
 	hvgr_mem_space_term(&mem_4gva->va_space);

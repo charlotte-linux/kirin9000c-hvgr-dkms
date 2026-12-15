@@ -304,6 +304,47 @@ static int hvgr_mem_get_pend_area_index(struct hvgr_ctx *ctx, struct hvgr_mem_ar
 	return index;
 }
 
+uint64_t hvgr_mem_alloc_mmap_offset(struct hvgr_mem_area * const area)
+{
+	struct hvgr_mem_ctx *pmem = NULL;
+	struct hvgr_ctx *ctx = NULL;
+	int area_index;
+
+	if (unlikely((area == NULL) || (area->zone == NULL)))
+		return 0;
+
+	pmem = area->zone->pmem;
+	ctx = container_of(pmem, struct hvgr_ctx, mem_ctx);
+
+	mutex_lock(&ctx->mem_ctx.mmap_mutex);
+	area_index = hvgr_mem_get_pend_area_index(ctx, area);
+	mutex_unlock(&ctx->mem_ctx.mmap_mutex);
+	if (area_index < 0) {
+		hvgr_err(ctx->gdev, HVGR_MEM, "ctx_%u alloc mmap offset fail no bitmap", ctx->id);
+		return 0;
+	}
+
+	return ((uint64_t)area_index + PFN_DOWN(HVGR_MEM_BITMAP_BASE_OFFSET)) << PAGE_SHIFT;
+}
+
+void hvgr_mem_remove_pend_area(struct hvgr_ctx *ctx, struct hvgr_mem_area * const area)
+{
+	unsigned int i;
+
+	if (unlikely(ctx == NULL || area == NULL))
+		return;
+
+	mutex_lock(&ctx->mem_ctx.mmap_mutex);
+	for (i = 0; i < BITS_PER_LONG; i++) {
+		if (ctx->mem_ctx.pend_areas[i] == area) {
+			ctx->mem_ctx.pend_areas[i] = NULL;
+			ctx->mem_ctx.pend_area_bitmap |= (1UL << i);
+			break;
+		}
+	}
+	mutex_unlock(&ctx->mem_ctx.mmap_mutex);
+}
+
 uint64_t hvgr_mem_alloc_va(struct hvgr_mem_area * const area, bool need_map)
 {
 	unsigned long addr;
@@ -331,7 +372,9 @@ uint64_t hvgr_mem_alloc_va(struct hvgr_mem_area * const area, bool need_map)
 		if ((area->attribute & HVGR_MEM_ATTR_CPU_WR) != 0)
 			prot |= PROT_WRITE;
 
+		mutex_lock(&ctx->mem_ctx.mmap_mutex);
 		area_index = hvgr_mem_get_pend_area_index(ctx, area);
+		mutex_unlock(&ctx->mem_ctx.mmap_mutex);
 		if (area_index < 0) {
 			hvgr_err(ctx->gdev, HVGR_MEM, "ctx_%u map va fail no bitmap", ctx->id);
 			return 0;
@@ -402,6 +445,13 @@ bool hvgr_mem_free_va(struct hvgr_mem_area * const area)
 	}
 
 	pmem = area->zone->pmem;
+	if (area->property == HVGR_MEM_PROPERTY_SAME_VA ||
+		area->property == HVGR_MEM_PROPERTY_DRIVER) {
+		struct hvgr_ctx *ctx = container_of(pmem, struct hvgr_ctx, mem_ctx);
+
+		hvgr_mem_remove_pend_area(ctx, area);
+		return true;
+	}
 
 	if (hvgr_mem_mm_is_valid(pmem))
 		(void)hvgr_mem_vm_munmap(addr, len);

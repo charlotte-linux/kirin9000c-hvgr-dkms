@@ -301,10 +301,13 @@ struct hvgr_mem_area *hvgr_mem_allocate(struct hvgr_ctx * const ctx,
 		ctx->id, area->property, area->attribute, area->pages,
 		area->max_pages, area->gva);
 
-	area->node.key = area->gva;
-	area->node.size = area->max_pages << PAGE_SHIFT;
-	(void)hvgr_kv_add(&pmem->area_rec, &area->node);
-	hvgr_mem_uva_range_insert(ctx, area);
+	if (area->property != HVGR_MEM_PROPERTY_SAME_VA &&
+		area->property != HVGR_MEM_PROPERTY_DRIVER) {
+		area->node.key = area->gva;
+		area->node.size = area->max_pages << PAGE_SHIFT;
+		(void)hvgr_kv_add(&pmem->area_rec, &area->node);
+		hvgr_mem_uva_range_insert(ctx, area);
+	}
 
 	if (area_va != NULL) {
 		area_va->uva = area->uva;
@@ -1537,11 +1540,23 @@ static void hvgr_mem_vm_close(struct vm_area_struct *vma)
 
 	if (vma->vm_private_data != NULL) {
 		area = (struct hvgr_mem_area *) vma->vm_private_data;
+		vma->vm_private_data = NULL;
 #ifndef CONFIG_LIBLINUX
 		mutex_lock(&area->map_lock);
 		area->map_cnt--;
 		mutex_unlock(&area->map_lock);
 #endif
+		if (area->property == HVGR_MEM_PROPERTY_SAME_VA ||
+			area->property == HVGR_MEM_PROPERTY_DRIVER) {
+			if (area->property == HVGR_MEM_PROPERTY_SAME_VA &&
+				area->user_buf && !area->freed &&
+				vma->vm_file != NULL && vma->vm_file->private_data != NULL) {
+				ctx = (struct hvgr_ctx *) vma->vm_file->private_data;
+				(void)hvgr_mem_free(ctx, area->gva);
+			}
+			if (atomic_dec_and_test(&area->ref_cnt) && area->freed)
+				hvgr_mem_delete_area(area);
+		}
 	}
 	if (vma->vm_file != NULL && vma->vm_file->private_data != NULL) {
 		ctx = (struct hvgr_ctx *) vma->vm_file->private_data;
@@ -1724,7 +1739,21 @@ int hvgr_mem_mmap(struct hvgr_ctx * const ctx, struct vm_area_struct *vma)
 		return -1;
 	}
 
+	if (vma->vm_pgoff == HVGR_MEM_4GVA_MMAP_PGOFF &&
+		(vma->vm_end - vma->vm_start) == HVGR_4GVA_SIZE_4G) {
+		mutex_lock(&ctx->gdev->mem_dev.mem_process_res_lock);
+		if (ctx->mem_ctx.reserve_cb != NULL)
+			ctx->mem_ctx.reserve_cb->rsv_4g_uva = vma->vm_start;
+		mutex_unlock(&ctx->gdev->mem_dev.mem_process_res_lock);
+		ctx->same_va_4g_base_page = (uint32_t)(vma->vm_start >> 32);
+		vma->vm_ops = &hvgr_vm_opts;
+		mutex_unlock(&ctx->mem_ctx.mmap_mutex);
+		return 0;
+	}
+
 	if (vma->vm_pgoff >= PFN_DOWN(HVGR_MEM_BITMAP_BASE_OFFSET)) {
+		uint32_t i;
+
 		area_index = (unsigned int)vma->vm_pgoff - PFN_DOWN(HVGR_MEM_BITMAP_BASE_OFFSET);
 		if (area_index >= BITS_PER_LONG || ctx->mem_ctx.pend_areas[area_index] == NULL) {
 			mutex_unlock(&ctx->mem_ctx.mmap_mutex);
@@ -1742,35 +1771,39 @@ int hvgr_mem_mmap(struct hvgr_ctx * const ctx, struct vm_area_struct *vma)
 			mutex_unlock(&ctx->mem_ctx.mmap_mutex);
 			hvgr_err(ctx->gdev, HVGR_MEM,
 				"ctx_%u map area pages %lu/%lu out of vma page %lu",
-				ctx->id, area->pages, area->max_pages,nr_pages);
+				ctx->id, area->pages, area->max_pages, nr_pages);
 			return -1;
 		}
 
 		if ((area->attribute & HVGR_MEM_ATTR_CPU_CACHEABLE) == 0)
 			vma->vm_page_prot = pgprot_writecombine(vma->vm_page_prot);
 
-		paras.addr = vma->vm_start;
-		paras.page_array = area->page_array;
-		paras.page_nums = area->pages;
-#ifdef CONFIG_LIBLINUX
-		area->vm_page_prot = vma->vm_page_prot;
-		paras.vm_page_prot = area->vm_page_prot;
-#endif
 		if (hvgr_ctx_flag(ctx, HVGR_CTX_FLAG_DYING)) {
 			mutex_unlock(&ctx->mem_ctx.mmap_mutex);
 			hvgr_err(ctx->gdev, HVGR_MEM,
 				"ctx_%u is dying, no need to map cpu page table.", ctx->id);
 			return -1;
 		}
-		ret = hvgr_mem_setup_cpu_mmu(vma, &paras);
-		if (ret != 0) {
+
+		if ((vma->vm_flags & (VM_READ | VM_WRITE)) != 0 &&
+			(area->attribute & HVGR_MEM_MASK_UMD_ACCESS) != 0) {
+			paras.addr = vma->vm_start;
+			paras.page_array = area->page_array;
+			paras.page_nums = area->pages;
 #ifdef CONFIG_LIBLINUX
-			area->vm_page_prot = __pgprot(0);
+			area->vm_page_prot = vma->vm_page_prot;
+			paras.vm_page_prot = area->vm_page_prot;
 #endif
-			mutex_unlock(&ctx->mem_ctx.mmap_mutex);
-			hvgr_err(ctx->gdev, HVGR_MEM, "ctx_%u map cpu map fail %d",
-				ctx->id, ret);
-			return -1;
+			ret = hvgr_mem_setup_cpu_mmu(vma, &paras);
+			if (ret != 0) {
+#ifdef CONFIG_LIBLINUX
+				area->vm_page_prot = __pgprot(0);
+#endif
+				mutex_unlock(&ctx->mem_ctx.mmap_mutex);
+				hvgr_err(ctx->gdev, HVGR_MEM, "ctx_%u map cpu map fail %d",
+					ctx->id, ret);
+				return -1;
+			}
 		}
 #ifndef CONFIG_LIBLINUX
 		mutex_lock(&area->map_lock);
@@ -1778,7 +1811,39 @@ int hvgr_mem_mmap(struct hvgr_ctx * const ctx, struct vm_area_struct *vma)
 		mutex_unlock(&area->map_lock);
 #endif
 		area->uva = vma->vm_start;
+		area->gva = vma->vm_start;
 		vma->vm_private_data = area;
+		vma->vm_ops = &hvgr_vm_opts;
+		mutex_unlock(&ctx->mem_ctx.mmap_mutex);
+
+		if (area->property == HVGR_MEM_PROPERTY_SAME_VA ||
+			area->property == HVGR_MEM_PROPERTY_DRIVER) {
+			mutex_lock(&ctx->mem_ctx.area_mutex);
+			if (area->property == HVGR_MEM_PROPERTY_SAME_VA) {
+				if (!hvgr_mem_map_gva(area)) {
+					mutex_unlock(&ctx->mem_ctx.area_mutex);
+					hvgr_err(ctx->gdev, HVGR_MEM,
+						"ctx_%u map gva fail 0x%lx", ctx->id, area->gva);
+					return -ENOMEM;
+				}
+			}
+			area->node.key = area->gva;
+			area->node.size = area->max_pages << PAGE_SHIFT;
+			(void)hvgr_kv_add(&ctx->mem_ctx.area_rec, &area->node);
+			hvgr_mem_uva_range_insert(ctx, area);
+
+			if (ctx->ctx_cq.semp_info.semp_buffer == area)
+				ctx->ctx_cq.semp_info.semp_uva = area->uva;
+			for (i = 0; i < ARRAY_SIZE(ctx->ctx_cq.cq_ctx); i++) {
+				if (ctx->ctx_cq.cq_ctx[i].queue_entry_area == area)
+					ctx->ctx_cq.cq_ctx[i].cq_entry_base_uva = area->uva;
+				if (ctx->ctx_cq.cq_ctx[i].gpu_context_buffer == area)
+					ctx->ctx_cq.cq_ctx[i].sw_ctx_addr = area->uva;
+			}
+			atomic_inc(&area->ref_cnt);
+			mutex_unlock(&ctx->mem_ctx.area_mutex);
+		}
+		return 0;
 	}
 
 	vma->vm_ops = &hvgr_vm_opts;

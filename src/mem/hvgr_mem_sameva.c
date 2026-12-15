@@ -35,25 +35,20 @@ static bool hvgr_mem_sameva_check_para(struct hvgr_mem_zone *const zone,
 static bool hvgr_mem_sameva_alloc(struct hvgr_mem_zone * const zone,
 	struct hvgr_mem_area * const area)
 {
-	bool need_map = (area->attribute & HVGR_MEM_MASK_UMD_ACCESS) != 0;
+	uint64_t mmap_off;
 
 	if (!hvgr_mem_alloc_pages(area))
 		return false;
 
-	area->uva = hvgr_mem_alloc_va(area, need_map);
-	if (area->uva == 0) {
+	mmap_off = hvgr_mem_alloc_mmap_offset(area);
+	if (mmap_off == 0) {
 		(void)hvgr_mem_free_pages(area);
 		return false;
 	}
 
-	area->gva = area->uva;
+	area->uva = mmap_off;
+	area->gva = mmap_off;
 	hvgr_mem_attr2flag(area);
-
-	if (!hvgr_mem_map_gva(area)) {
-		(void)hvgr_mem_free_va(area);
-		(void)hvgr_mem_free_pages(area);
-		return false;
-	}
 
 	return true;
 }
@@ -61,7 +56,8 @@ static bool hvgr_mem_sameva_alloc(struct hvgr_mem_zone * const zone,
 static bool hvgr_mem_sameva_free(struct hvgr_mem_zone * const zone,
 	struct hvgr_mem_area * const area)
 {
-	hvgr_mem_unmap_gva(area);
+	if (area->gva >= (1UL << 20))
+		hvgr_mem_unmap_gva(area);
 	(void)hvgr_mem_free_va(area);
 	(void)hvgr_mem_free_pages(area);
 
