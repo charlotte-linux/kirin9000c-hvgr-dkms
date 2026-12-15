@@ -1010,9 +1010,12 @@ static int hvgr_ct_service_task(void *data)
 	if (timer == NULL)
 		return -ENOMEM;
 
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 13, 0)
+	hrtimer_setup(&timer->hrtimer, hvgr_ct_wake_up_callback, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
+#else
 	hrtimer_init(&timer->hrtimer, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
-
 	timer->hrtimer.function = hvgr_ct_wake_up_callback;
+#endif
 	timer->ct_ctx = ct_ctx;
 
 	while (!kthread_should_stop()) {

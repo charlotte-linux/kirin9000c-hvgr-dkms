@@ -628,7 +628,11 @@ static unsigned long hvgr_mem_jit_shrink_count(struct shrinker *shrink,
 	struct list_head *entry = NULL;
 	unsigned long pages = 0;
 
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 7, 0)
+	pmem = shrink->private_data;
+#else
 	pmem = container_of(shrink, struct hvgr_mem_ctx, jit_shrink);
+#endif
 
 	mutex_lock(&pmem->jit_shrink_mutex);
 	list_for_each_prev(entry, &pmem->jit_pool_head) {
@@ -681,7 +685,11 @@ static unsigned long hvgr_mem_jit_shrink_free(struct shrinker *shrink,
 	struct hvgr_ctx *ctx = NULL;
 	unsigned long free_pages = 0;
 
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 7, 0)
+	pmem = shrink->private_data;
+#else
 	pmem = container_of(shrink, struct hvgr_mem_ctx, jit_shrink);
+#endif
 	ctx = container_of(pmem, struct hvgr_ctx, mem_ctx);
 
 	mutex_lock(&pmem->jit_shrink_mutex);
@@ -715,6 +723,20 @@ static void hvgr_mem_jit_pool_init(struct hvgr_ctx * const ctx)
 	INIT_LIST_HEAD(&pmem->jit_using_head);
 	mutex_unlock(&pmem->jit_shrink_mutex);
 
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 7, 0)
+	pmem->jit_shrink = shrinker_alloc(0, "hvgr-jit-%u", ctx->id);
+	if (pmem->jit_shrink) {
+		pmem->jit_shrink->count_objects = hvgr_mem_jit_shrink_count;
+		pmem->jit_shrink->scan_objects = hvgr_mem_jit_shrink_free;
+		pmem->jit_shrink->seeks = DEFAULT_SEEKS;
+		pmem->jit_shrink->batch = 0;
+		pmem->jit_shrink->private_data = pmem;
+		shrinker_register(pmem->jit_shrink);
+	} else {
+		ret = -ENOMEM;
+		hvgr_err(ctx->gdev, HVGR_MEM, "ctx_%u reg jit shrinker fail %d", ctx->id, ret);
+	}
+#else
 	pmem->jit_shrink.count_objects = hvgr_mem_jit_shrink_count;
 	pmem->jit_shrink.scan_objects = hvgr_mem_jit_shrink_free;
 	pmem->jit_shrink.seeks = DEFAULT_SEEKS;
@@ -723,6 +745,7 @@ static void hvgr_mem_jit_pool_init(struct hvgr_ctx * const ctx)
 	ret = register_shrinker(&pmem->jit_shrink);
 	if (ret != 0)
 		hvgr_err(ctx->gdev, HVGR_MEM, "ctx_%u reg jit shrinker fail %d", ctx->id, ret);
+#endif
 }
 
 long hvgr_mem_init_proc(struct hvgr_ctx * const ctx)
@@ -787,7 +810,14 @@ init_res_fail:
 		mmdrop(current->mm);
 		rcu_read_unlock();
 	}
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 7, 0)
+	if (pmem->jit_shrink) {
+		shrinker_free(pmem->jit_shrink);
+		pmem->jit_shrink = NULL;
+	}
+#else
 	unregister_shrinker(&pmem->jit_shrink);
+#endif
 	hvgr_mmu_term_proc(ctx);
 init_mmu_fail:
 #ifdef HVGR_FEATURE_SYSTEM_CACHE
@@ -925,7 +955,14 @@ void hvgr_mem_term_proc(struct hvgr_ctx * const ctx)
 {
 	struct hvgr_mem_ctx * const pmem = &ctx->mem_ctx;
 
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 7, 0)
+	if (pmem->jit_shrink) {
+		shrinker_free(pmem->jit_shrink);
+		pmem->jit_shrink = NULL;
+	}
+#else
 	unregister_shrinker(&pmem->jit_shrink);
+#endif
 
 	mutex_lock(&pmem->area_mutex);
 	if (!hvgr_kv_is_empty(&pmem->area_rec)) {
@@ -1644,7 +1681,11 @@ const struct vm_operations_struct hvgr_vm_opts = {
 	.open  = hvgr_mem_vm_open,
 	.close = hvgr_mem_vm_close,
 	.fault = hvgr_mem_vm_fault,
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 11, 0)
+	.may_split = hvgr_mem_vm_split,
+#else
 	.split = hvgr_mem_vm_split,
+#endif
 	.mremap = hvgr_mem_vm_remap,
 };
 
@@ -1662,8 +1703,13 @@ int hvgr_mem_mmap(struct hvgr_ctx * const ctx, struct vm_area_struct *vma)
 	size_t nr_pages = (vma->vm_end - vma->vm_start) >> PAGE_SHIFT;
 
 	mutex_lock(&ctx->mem_ctx.mmap_mutex);
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 3, 0)
+	vm_flags_set(vma, VM_PFNMAP | VM_DONTCOPY | VM_DONTDUMP | VM_DONTEXPAND | VM_IO);
+	vm_flags_clear(vma, (vma->vm_flags & (VM_READ | VM_WRITE)) << 4);
+#else
 	vma->vm_flags |= VM_PFNMAP | VM_DONTCOPY | VM_DONTDUMP | VM_DONTEXPAND | VM_IO;
 	vma->vm_flags &= ~((vma->vm_flags & (VM_READ | VM_WRITE)) << 4);
+#endif
 
 	if (ctx->mem_ctx.process_mm != current->mm) {
 		mutex_unlock(&ctx->mem_ctx.mmap_mutex);

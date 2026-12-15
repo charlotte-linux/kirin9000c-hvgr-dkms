@@ -309,7 +309,11 @@ unsigned long hvgr_get_unmapped_area(struct file *filp, unsigned long addr, unsi
 	/* do not allow fixed address */
 	if (flags & MAP_FIXED)
 		return -EINVAL;
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 10, 0)
+	return mm_get_unmapped_area(current->mm, filp, addr, len, pgoff, flags);
+#else
 	return current->mm->get_unmapped_area(filp, addr, len, pgoff, flags);
+#endif
 }
 
 static const struct file_operations hvgr_kmd_fops = {

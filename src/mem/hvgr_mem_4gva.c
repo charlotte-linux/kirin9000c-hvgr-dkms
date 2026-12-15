@@ -218,6 +218,16 @@ static struct vm_area_struct *hvgr_mem_4gva_create_vma(struct hvgr_ctx *ctx,
 
 	new_vma->vm_start = area->uva;
 	new_vma->vm_end = new_vma->vm_start + (area->max_pages << PAGE_SHIFT);
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 3, 0)
+	vm_flags_init(new_vma, VM_SHARED | VM_DONTCOPY | VM_DONTDUMP | VM_DONTEXPAND | VM_IO |
+		VM_PFNMAP);
+
+	if ((area->attribute & HVGR_MEM_ATTR_CPU_RD) != 0)
+		vm_flags_set(new_vma, VM_READ | VM_MAYREAD);
+
+	if ((area->attribute & HVGR_MEM_ATTR_CPU_WR) != 0)
+		vm_flags_set(new_vma, VM_WRITE | VM_MAYWRITE);
+#else
 	new_vma->vm_flags = (VM_SHARED | VM_DONTCOPY | VM_DONTDUMP | VM_DONTEXPAND | VM_IO |
 		VM_PFNMAP);
 
@@ -226,6 +236,7 @@ static struct vm_area_struct *hvgr_mem_4gva_create_vma(struct hvgr_ctx *ctx,
 
 	if ((area->attribute & HVGR_MEM_ATTR_CPU_WR) != 0)
 		new_vma->vm_flags |= (VM_WRITE | VM_MAYWRITE);
+#endif
 
 	new_vma->vm_page_prot = vm_get_page_prot(new_vma->vm_flags);
 

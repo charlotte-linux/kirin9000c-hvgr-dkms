@@ -1251,10 +1251,15 @@ long hvgr_cq_schedule_init(struct hvgr_device * const gdev)
 		gcqctx->channel_info[idx].channel_id = idx;
 		gcqctx->channel_info[idx].available = true;
 
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 13, 0)
+		hrtimer_setup(&gcqctx->channel_info[idx].schedule_timer,
+			kmd_cq_schedule_timer, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
+#else
 		hrtimer_init(&gcqctx->channel_info[idx].schedule_timer,
 			CLOCK_MONOTONIC, HRTIMER_MODE_REL);
 		gcqctx->channel_info[idx].schedule_timer.function =
 			kmd_cq_schedule_timer;
+#endif
 		gcqctx->channel_info[idx].timer_running_flag = false;
 		gcqctx->channel_info[idx].timer_should_run = false;
 	}

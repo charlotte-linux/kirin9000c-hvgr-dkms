@@ -126,7 +126,7 @@ bool hvgr_mem_protect_jcd_pool_init(struct hvgr_device * const gdev)
 #endif
 #endif
 #ifndef CONFIG_LIBLINUX
-#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 10, 0)
+#if defined(CONFIG_HIBERNATION) && LINUX_VERSION_CODE >= KERNEL_VERSION(5, 10, 0) && LINUX_VERSION_CODE < KERNEL_VERSION(6, 0, 0)
 	register_nosave_region_late(protect_resource.protect_start >> PAGE_SHIFT,
 		(protect_resource.protect_start + protect_resource.protect_size) >> PAGE_SHIFT);
 #endif

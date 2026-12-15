@@ -173,6 +173,19 @@ failed:
 	return ret;
 }
 
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 11, 0)
+static void hvgr_soc_remove(struct platform_device *pdev)
+{
+	struct hvgr_device *gdev = dev_get_drvdata(&pdev->dev);
+
+	if (unlikely(gdev == NULL))
+		return;
+
+	(void)hvgr_device_remove(gdev);
+
+	dev_set_drvdata(&pdev->dev, NULL);
+}
+#else
 static int hvgr_soc_remove(struct platform_device *pdev)
 {
 	struct hvgr_device *gdev = dev_get_drvdata(&pdev->dev);
@@ -185,6 +198,7 @@ static int hvgr_soc_remove(struct platform_device *pdev)
 	dev_set_drvdata(&pdev->dev, NULL);
 	return 0;
 }
+#endif
 
 /*
  * hvgr_pm_suspend_ops - Suspend callback from the OS.
@@ -360,3 +374,8 @@ module_init(hvgr_driver_init);
 module_exit(hvgr_driver_exit);
 MODULE_DESCRIPTION("driver for hvgr soc");
 MODULE_LICENSE("GPL");
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 13, 0)
+MODULE_IMPORT_NS("DMA_BUF");
+#elif LINUX_VERSION_CODE >= KERNEL_VERSION(5, 16, 0)
+MODULE_IMPORT_NS(DMA_BUF);
+#endif

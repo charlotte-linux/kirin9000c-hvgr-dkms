@@ -342,7 +342,9 @@ long hvgr_ioctl_cq_get_fd(struct hvgr_ctx * const ctx,
 		hvgr_ksync_remove_fence(ctx, fence, para->in.token, TRIGGER_FENCE_FLAG);
 		hvgr_token_finish(&ctx->ctx_cq.cq_ctx[0], token);
 #ifndef CONFIG_LIBLINUX
-#if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 17, 0)
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 11, 0)
+		close_fd((u32)fd);
+#elif LINUX_VERSION_CODE >= KERNEL_VERSION(4, 17, 0)
 		ksys_close((u32)fd);
 #else
 		sys_close((u32)fd);

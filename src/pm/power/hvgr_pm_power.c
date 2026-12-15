@@ -187,8 +187,12 @@ int hvgr_pm_async_power_off_init(struct hvgr_device *gdev)
 	INIT_WORK(&pm_pwr->poweroff_work, hvgr_pm_power_off_wq);
 	pm_pwr->delay_time = ns_to_ktime(POWER_OFF_DEALY_TIME);
 
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 13, 0)
+	hrtimer_setup(&pm_pwr->poweroff_timer, hvgr_pm_power_off_callback, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
+#else
 	hrtimer_init(&pm_pwr->poweroff_timer, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
 	pm_pwr->poweroff_timer.function = hvgr_pm_power_off_callback;
+#endif
 	return 0;
 }
 #endif

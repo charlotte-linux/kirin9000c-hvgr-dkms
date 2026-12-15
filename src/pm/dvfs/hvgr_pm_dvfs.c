@@ -410,8 +410,12 @@ int hvgr_pm_metrics_init(struct hvgr_device *gdev)
 		gdev->subsys_ops->gpufreq_callback_register(gdev);
 #else
 	pm_dvfs->delay_time = ns_to_ktime(GPU_UTIL_SAMPLING_PERIOD_MS * 1000000);
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 13, 0)
+	hrtimer_setup(&pm_dvfs->util_timer, hvgr_pm_util_callback, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
+#else
 	hrtimer_init(&pm_dvfs->util_timer, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
 	pm_dvfs->util_timer.function = hvgr_pm_util_callback;
+#endif
 	hvgr_pm_start_timer(gdev);
 #endif
 	if (sysfs_create_file(&gdev->dev->kobj, &dev_attr_gpu_utilisation.attr))

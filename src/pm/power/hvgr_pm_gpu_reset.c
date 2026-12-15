@@ -434,8 +434,12 @@ int hvgr_pm_gpu_reset_soft_init(struct hvgr_device *gdev)
 
 	pm_reset->reset_workq = wq;
 	INIT_WORK(&pm_reset->reset_work, hvgr_pm_gpu_reset_wq);
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 13, 0)
+	hrtimer_setup(&pm_reset->reset_timer, hvgr_pm_gpu_reset_callback, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
+#else
 	hrtimer_init(&pm_reset->reset_timer, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
 	pm_reset->reset_timer.function = hvgr_pm_gpu_reset_callback;
+#endif
 	pm_reset->reset_delay_time = HVGR_PM_GPU_RESET_DELAY_TIME_MS;
 #ifdef CONFIG_DFX_DEBUG_FS
 	hvgr_debugfs_register(gdev, "reset_timeout", gdev->pm_dev.pm_dir, &fops_reset_timeout);

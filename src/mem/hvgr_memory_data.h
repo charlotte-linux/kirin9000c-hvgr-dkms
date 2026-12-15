@@ -48,7 +48,11 @@ struct hvgr_mem_pool {
 	uint32_t order;
 
 	bool refuse_shrink;
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 7, 0)
+	struct shrinker *sys_shrink;
+#else
 	struct shrinker sys_shrink;
+#endif
 
 	uint32_t policy_id;
 };
@@ -349,7 +353,11 @@ struct hvgr_mem_ctx {
 	struct list_head jit_pool_head;
 	struct list_head jit_using_head;
 	struct mutex jit_shrink_mutex;
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 7, 0)
+	struct shrinker *jit_shrink;
+#else
 	struct shrinker jit_shrink;
+#endif
 	struct hvgr_kv_map free_rec;
 };
 

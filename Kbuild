@@ -41,10 +41,15 @@ include $(HVGR_PATH)/platform/Kbuild
 include $(HVGR_PATH)/external/Kbuild
 
 ccflags-y += $(INCLUDE_DIR) $(DEFINES) \
+	-include $(src)/compat/hvgr_compat_618.h \
 	-Wno-unused-function \
 	-Wno-unused-variable \
 	-Wno-missing-prototypes \
-	-Wno-missing-declarations
+	-Wno-missing-declarations \
+	-Wno-format \
+	-Wno-format-extra-args \
+	-Wno-undef \
+	-Wno-implicit-fallthrough
 
 obj-m += hvgr_kmd.o
 hvgr_kmd-y := $(SRC:.c=.o)

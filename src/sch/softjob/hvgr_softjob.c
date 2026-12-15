@@ -144,8 +144,12 @@ void hvgr_callback_data_alloc_and_init(struct hvgr_ctx *ctx, uint32_t token)
 	cb_data->token = token;
 	spin_lock_init(&cb_data->lock);
 	hvgr_token_wq_entry_add(ctx_cq, wq_entry);
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 13, 0)
+	hrtimer_setup(&cb_data->fence_timeout_timer, hvgr_fence_timeout_callback, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
+#else
 	hrtimer_init(&cb_data->fence_timeout_timer, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
 	cb_data->fence_timeout_timer.function = hvgr_fence_timeout_callback;
+#endif
 	ctx_cq->token_callback[token] = cb_data;
 out:
 	mutex_unlock(&ctx_cq->as_lock[token]);

@@ -98,7 +98,11 @@ static unsigned long hvgr_mem_pool_shrink_free(struct shrinker *shrink,
 	uint32_t i;
 	struct page *page = NULL;
 
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 7, 0)
+	mem_pool = shrink->private_data;
+#else
 	mem_pool = container_of(shrink, struct hvgr_mem_pool, sys_shrink);
+#endif
 	mutex_lock(&mem_pool->pool.pool_lock);
 	if (mem_pool->refuse_shrink) {
 		mutex_unlock(&mem_pool->pool.pool_lock);
@@ -125,7 +129,11 @@ static unsigned long hvgr_mem_pool_shrink_count(struct shrinker *shrink,
 {
 	struct hvgr_mem_pool *mem_pool = NULL;
 
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 7, 0)
+	mem_pool = shrink->private_data;
+#else
 	mem_pool = container_of(shrink, struct hvgr_mem_pool, sys_shrink);
+#endif
 	return mem_pool->pool.cur_size;
 }
 
@@ -161,6 +169,30 @@ static long hvgr_mem_pool_init(struct hvgr_mem_pool *mem_pool, struct hvgr_pool_
 
 	mem_pool->policy_id = 0;
 	mem_pool->order = page_order;
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 7, 0)
+	data->priv = mem_pool;
+	data->max_size = pool_size;
+
+	ret = (int)hvgr_pool_init(&mem_pool->pool, data);
+	if (ret != 0) {
+		hvgr_err(mem_pool->gdev, HVGR_MEM, "dev pool init fail %d", ret);
+		return ret;
+	}
+
+	mem_pool->sys_shrink = shrinker_alloc(0, "hvgr-pool-%u", page_order);
+	if (!mem_pool->sys_shrink) {
+		hvgr_pool_term(&mem_pool->pool);
+		hvgr_err(mem_pool->gdev, HVGR_MEM, "dev pool alloc shrinker fail");
+		return -ENOMEM;
+	}
+	mem_pool->sys_shrink->count_objects = hvgr_mem_pool_shrink_count;
+	mem_pool->sys_shrink->scan_objects = hvgr_mem_pool_shrink_free;
+	mem_pool->sys_shrink->seeks = DEFAULT_SEEKS;
+	mem_pool->sys_shrink->batch = 0;
+	mem_pool->sys_shrink->private_data = mem_pool;
+	shrinker_register(mem_pool->sys_shrink);
+	return 0;
+#else
 	mem_pool->sys_shrink.count_objects = hvgr_mem_pool_shrink_count;
 	mem_pool->sys_shrink.scan_objects = hvgr_mem_pool_shrink_free;
 	mem_pool->sys_shrink.seeks = DEFAULT_SEEKS;
@@ -182,6 +214,7 @@ static long hvgr_mem_pool_init(struct hvgr_mem_pool *mem_pool, struct hvgr_pool_
 	}
 
 	return ret;
+#endif
 }
 
 long hvgr_mem_pool_dev_init(struct hvgr_device * const gdev, struct hvgr_mem_pool *mem_pool,
@@ -227,7 +260,14 @@ void hvgr_mem_pool_term(struct hvgr_mem_pool *mem_pool)
 	if (mem_pool == NULL)
 		return;
 
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 7, 0)
+	if (mem_pool->sys_shrink) {
+		shrinker_free(mem_pool->sys_shrink);
+		mem_pool->sys_shrink = NULL;
+	}
+#else
 	unregister_shrinker(&mem_pool->sys_shrink);
+#endif
 
 	pool = &mem_pool->pool;
 	if (pool->cur_size != 0) {
