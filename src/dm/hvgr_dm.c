@@ -169,10 +169,15 @@ static long hvgr_ioctl(struct file *kfile, unsigned int cmd, unsigned long arg)
 		}
 		mutex_lock(&ctx->gdev->mem_dev.mem_process_res_lock);
 		res_cb = ctx->mem_ctx.reserve_cb;
-		if (para[0] == 1u) {
+		if (para[0] == 0u) {
+			/* Query current process 4GVA base */
+			para[0] = (res_cb != NULL) ? res_cb->rsv_4g_uva : 0;
+			para[1] = 0;
+		} else if (para[0] == 1u) {
+			/* Acquire/check 4GVA: para[1]=1 -> caller maps 0x3000; para[1]>=2 -> already mapped */
 			if (res_cb != NULL && res_cb->rsv_4g_uva != 0) {
 				para[0] = res_cb->rsv_4g_uva;
-				para[1] = 0;
+				para[1] = 2u;
 			} else {
 				para[0] = 0;
 				para[1] = 1u;
