@@ -14,9 +14,6 @@ clean:
 
 install: all
 	sudo $(MAKE) -C "$(KDIR)" M="$(CURDIR)" ARCH=arm64 INSTALL_MOD_DIR="$(INSTALL_MOD_DIR)" modules_install
-	@KREL=$$($(MAKE) -s -C "$(KDIR)" kernelrelease); \
-	echo "[hvgr] Running depmod for $$KREL ..."; \
-	sudo depmod -a "$$KREL"
 
 install-firmware:
 	@if [[ -f /vendor/firmware/jmcp_riscv_cf.bin ]]; then \
