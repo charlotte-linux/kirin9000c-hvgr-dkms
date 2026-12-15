@@ -162,13 +162,12 @@ long hvgr_mem_setup_cpu_mmu(struct vm_area_struct *vma, struct hvgr_setup_cpu_mm
 #if (LINUX_VERSION_CODE < KERNEL_VERSION(5, 10, 0))
 		ret = vm_insert_pfn(vma, addr, PFN_DOWN(phys));
 #else
-#ifdef CONFIG_LIBLINUX
-		ret = remap_pfn_range(vma, addr, PFN_DOWN(phys),
-			PAGE_SIZE, paras->vm_page_prot);
-#else
-		ret = remap_pfn_range(vma, addr, PFN_DOWN(phys),
-			PAGE_SIZE, vma->vm_page_prot);
-#endif
+		{
+			pgprot_t prot = pgprot_val(paras->vm_page_prot) ?
+				paras->vm_page_prot : vma->vm_page_prot;
+			ret = remap_pfn_range(vma, addr, PFN_DOWN(phys),
+				PAGE_SIZE, prot);
+		}
 #endif
 		if (ret != 0) {
 			hvgr_err(gdev, HVGR_MEM, "insert pages vm insert pfn fail %d", ret);
@@ -270,15 +269,23 @@ long hvgr_mem_insert_pages(struct hvgr_ctx * const ctx, struct hvgr_mem_area *ar
 		ret = -1;
 		goto out;
 	}
-	rcu_read_lock();
-	vma->vm_mm = rcu_dereference(ctx->mem_ctx.process_mm);
-	rcu_read_unlock();
+	{
+		struct vm_area_struct *real_vma = find_vma(current->mm, paras->addr);
 
-	if (hvgr_ctx_flag(ctx, HVGR_CTX_FLAG_DYING)) {
-		ret = -1;
-		goto out;
+		if (unlikely(real_vma == NULL || paras->addr < real_vma->vm_start ||
+			(paras->addr + (paras->page_nums << PAGE_SHIFT)) > real_vma->vm_end)) {
+			hvgr_err(ctx->gdev, HVGR_MEM, "ctx_%d real vma invalid for 0x%lx",
+				ctx->id, paras->addr);
+			ret = -1;
+			goto out;
+		}
+		if (hvgr_ctx_flag(ctx, HVGR_CTX_FLAG_DYING)) {
+			ret = -1;
+			goto out;
+		}
+		paras->vm_page_prot = vma->vm_page_prot;
+		ret = hvgr_mem_setup_cpu_mmu(real_vma, paras);
 	}
-	ret = hvgr_mem_setup_cpu_mmu(vma, paras);
 out:
 	hvgr_mem_mm_write_unlock(current->mm);
 	return ret;
@@ -587,9 +594,7 @@ bool hvgr_mem_map_uva(struct hvgr_ctx *ctx, struct hvgr_mem_area * const area)
 	paras.addr = area->uva;
 	paras.page_array = area->page_array;
 	paras.page_nums = area->pages;
-#ifdef CONFIG_LIBLINUX
-	paras.vm_page_prot = area->vm_page_prot;
-#endif
+	paras.vm_page_prot = __pgprot(0);
 	if (hvgr_mem_insert_pages(ctx, area, &paras) != 0)
 		return false;
 #ifndef CONFIG_LIBLINUX
@@ -604,17 +609,15 @@ long hvgr_mem_zap_ptes(struct hvgr_ctx *ctx, struct hvgr_mem_area *area,
 	unsigned long address, unsigned long size, bool is_free)
 {
 	long ret = 0;
-	struct vm_area_struct *vma = area->vma;
+	struct vm_area_struct *vma = NULL;
 
 	hvgr_mem_mm_write_lock(ctx->mem_ctx.process_mm);
-	if (vma == NULL) {
-		vma = hvgr_mem_find_vma(ctx, address, size);
-		if (unlikely(vma == NULL)) {
-			hvgr_mem_mm_write_unlock(ctx->mem_ctx.process_mm);
-			hvgr_err(ctx->gdev, HVGR_MEM, "ctx_%d zap ptes cant find vma for 0x%lx",
-				ctx->id, address);
-			return -EINVAL;
-		}
+	vma = hvgr_mem_find_vma(ctx, address, size);
+	if (unlikely(vma == NULL)) {
+		hvgr_mem_mm_write_unlock(ctx->mem_ctx.process_mm);
+		hvgr_err(ctx->gdev, HVGR_MEM, "ctx_%d zap ptes cant find vma for 0x%lx",
+			ctx->id, address);
+		return -EINVAL;
 	}
 
 #if (LINUX_VERSION_CODE < KERNEL_VERSION(5, 10, 0))

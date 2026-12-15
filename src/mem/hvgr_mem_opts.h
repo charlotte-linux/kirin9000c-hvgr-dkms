@@ -33,9 +33,7 @@ struct hvgr_setup_cpu_mmu_paras {
 	unsigned long addr;
 	struct page **page_array;
 	uint64_t page_nums;
-#ifdef CONFIG_LIBLINUX
 	pgprot_t vm_page_prot;
-#endif
 };
 
 /**

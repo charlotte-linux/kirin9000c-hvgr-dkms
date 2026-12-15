@@ -1548,14 +1548,22 @@ static void hvgr_mem_vm_close(struct vm_area_struct *vma)
 #endif
 		if (area->property == HVGR_MEM_PROPERTY_SAME_VA ||
 			area->property == HVGR_MEM_PROPERTY_DRIVER) {
+			bool drop_last = atomic_dec_and_test(&area->ref_cnt);
+
 			if (area->property == HVGR_MEM_PROPERTY_SAME_VA &&
 				area->user_buf && !area->freed &&
 				vma->vm_file != NULL && vma->vm_file->private_data != NULL) {
 				ctx = (struct hvgr_ctx *) vma->vm_file->private_data;
 				(void)hvgr_mem_free(ctx, area->gva);
-			}
-			if (atomic_dec_and_test(&area->ref_cnt) && area->freed)
+			} else if (drop_last && area->freed) {
+				if (area->page_not_free && area->zone && area->zone->pmem) {
+					struct hvgr_ctx *fctx = container_of(area->zone->pmem,
+						struct hvgr_ctx, mem_ctx);
+					(void)hvgr_mem_free_pages(area);
+					(void)fctx;
+				}
 				hvgr_mem_delete_area(area);
+			}
 		}
 	}
 	if (vma->vm_file != NULL && vma->vm_file->private_data != NULL) {
@@ -1719,8 +1727,16 @@ int hvgr_mem_mmap(struct hvgr_ctx * const ctx, struct vm_area_struct *vma)
 
 	mutex_lock(&ctx->mem_ctx.mmap_mutex);
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 3, 0)
-	vm_flags_set(vma, VM_PFNMAP | VM_DONTCOPY | VM_DONTDUMP | VM_DONTEXPAND | VM_IO);
-	vm_flags_clear(vma, (vma->vm_flags & (VM_READ | VM_WRITE)) << 4);
+	if (vma->vm_mm != NULL) {
+		vm_flags_set(vma, VM_PFNMAP | VM_DONTCOPY | VM_DONTDUMP | VM_DONTEXPAND | VM_IO);
+		vm_flags_clear(vma, (vma->vm_flags & (VM_READ | VM_WRITE)) << 4);
+	} else {
+		vm_flags_t flags = vma->vm_flags | VM_PFNMAP | VM_DONTCOPY | VM_DONTDUMP |
+			VM_DONTEXPAND | VM_IO;
+
+		flags &= ~((flags & (VM_READ | VM_WRITE)) << 4);
+		vm_flags_init(vma, flags);
+	}
 #else
 	vma->vm_flags |= VM_PFNMAP | VM_DONTCOPY | VM_DONTDUMP | VM_DONTEXPAND | VM_IO;
 	vma->vm_flags &= ~((vma->vm_flags & (VM_READ | VM_WRITE)) << 4);
@@ -1790,10 +1806,7 @@ int hvgr_mem_mmap(struct hvgr_ctx * const ctx, struct vm_area_struct *vma)
 			paras.addr = vma->vm_start;
 			paras.page_array = area->page_array;
 			paras.page_nums = area->pages;
-#ifdef CONFIG_LIBLINUX
-			area->vm_page_prot = vma->vm_page_prot;
-			paras.vm_page_prot = area->vm_page_prot;
-#endif
+			paras.vm_page_prot = vma->vm_page_prot;
 			ret = hvgr_mem_setup_cpu_mmu(vma, &paras);
 			if (ret != 0) {
 #ifdef CONFIG_LIBLINUX
