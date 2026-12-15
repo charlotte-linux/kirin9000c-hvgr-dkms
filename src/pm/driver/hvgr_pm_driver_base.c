@@ -1021,25 +1021,25 @@ int hvgr_pm_driver_hw_access_enable(struct hvgr_device *gdev)
 {
 	uint32_t l2_present;
 
-	dev_info(gdev->dev, "hvgr-trace: hw_access_enable -> buck_on\n");
+	dev_err(gdev->dev, "hvgr-trace: hw_access_enable -> buck_on\n");
 	hvgr_pm_driver_buck_on(gdev);
-	dev_info(gdev->dev, "hvgr-trace: buck_on done -> enable_icg_clk\n");
+	dev_err(gdev->dev, "hvgr-trace: buck_on done -> enable_icg_clk\n");
 	hvgr_platform_enable_icg_clk(gdev);
 	/* Init GPU control register baseaddr. */
-	dev_info(gdev->dev, "hvgr-trace: reading GPU_ID at reg_base=%px\n",
+	dev_err(gdev->dev, "hvgr-trace: reading GPU_ID at reg_base=%px\n",
 		 gdev->dm_dev.dev_reg.reg_base);
 	if (hvgr_init_control_baseaddr(gdev) != 0)
 		return -1;
-	dev_info(gdev->dev, "hvgr-trace: GPU_ID=%#x matched! setting issues mask\n",
+	dev_err(gdev->dev, "hvgr-trace: GPU_ID=%#x matched! setting issues mask\n",
 		 gdev->dm_dev.dev_reg.gpu_id);
 	if (hvgr_hw_set_issues_mask(gdev) != 0)
 		return -1;
 	l2_present = hvgr_read_reg(gdev, gpu_control_reg(gdev, BL_PRESENT));
-	dev_info(gdev->dev, "hvgr-trace: BL_PRESENT=%#x -> BL_PWRON_CMD\n", l2_present);
+	dev_err(gdev->dev, "hvgr-trace: BL_PRESENT=%#x -> BL_PWRON_CMD\n", l2_present);
 	hvgr_write_reg(gdev, gpu_control_reg(gdev, BL_PWRON_CMD), l2_present);
 	(void)hvgr_pm_driver_wait_core_trans_end(gdev, l2_present, BL_PWR_STATUS,
 		hvgr_pm_is_core_ready);
-	dev_info(gdev->dev, "hvgr-trace: hw_access_enable DONE\n");
+	dev_err(gdev->dev, "hvgr-trace: hw_access_enable DONE\n");
 	return 0;
 }
 
