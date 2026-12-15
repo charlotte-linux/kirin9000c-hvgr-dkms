@@ -170,10 +170,11 @@ void hvgr_pm_policy_init(struct hvgr_device *gdev)
 {
 	struct hvgr_pm_pwr *pm_pwr = &gdev->pm_dev.pm_pwr;
 
-	if (hvgr_is_fpga(gdev) || gdev->subsys_ops->pm_is_always_on())
-		atomic_set(&pm_pwr->cur_policy, HVGR_PM_ALWAYS_ON);
-	else
-		atomic_set(&pm_pwr->cur_policy, HVGR_PM_JOB_DEMAND);
+	/*
+	 * Desktop Kirin 9000C (W515x): keep GPU powered on while active to
+	 * avoid GPC software power-off SError during greeter->desktop handoff.
+	 */
+	atomic_set(&pm_pwr->cur_policy, HVGR_PM_ALWAYS_ON);
 
 	if (sysfs_create_file(&gdev->dev->kobj, &dev_attr_power_policy.attr))
 		hvgr_err(gdev, HVGR_PM, "Create power_policy failed.");

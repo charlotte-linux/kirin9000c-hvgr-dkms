@@ -615,6 +615,8 @@ long hvgr_mem_zap_ptes(struct hvgr_ctx *ctx, struct hvgr_mem_area *area,
 	vma = hvgr_mem_find_vma(ctx, address, size);
 	if (unlikely(vma == NULL)) {
 		hvgr_mem_mm_write_unlock(ctx->mem_ctx.process_mm);
+		if (current->flags & PF_EXITING)
+			return 0;
 		hvgr_err(ctx->gdev, HVGR_MEM, "ctx_%d zap ptes cant find vma for 0x%lx",
 			ctx->id, address);
 		return -EINVAL;
