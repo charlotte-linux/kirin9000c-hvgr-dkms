@@ -12,6 +12,7 @@
 #include <linux/kernel.h>
 #include <linux/module.h>
 #include <linux/init.h>
+#include <linux/irq.h>
 #include <linux/of.h>
 #include <linux/io.h>
 #include <linux/delay.h>
@@ -62,20 +63,36 @@ static int hvgr_check_gpc_present(struct hvgr_device *gdev)
 static int hvgr_irqs_init(struct platform_device *pdev)
 {
 	struct hvgr_device *gdev = dev_get_drvdata(&pdev->dev);
-	struct resource *r = NULL;
 	struct hvgr_irq *irq = NULL;
 	int i;
 
 	for (i = 0; i < GPU_IRQ_CNT; i++) {
 		irq = &gdev->dm_dev.irqs[i];
-		r = platform_get_resource_byname(pdev, IORESOURCE_IRQ, hvgr_get_irq_name(i));
-		if (r) {
-			irq->irq = (u32)r->start;
-			irq->flags = r->flags & IRQF_TRIGGER_MASK;
-		} else {
-			dev_err(&pdev->dev, "get hvgr irqs %s failed", hvgr_get_irq_name(i));
-			return -ENXIO;
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 0, 0)
+		{
+			int irq_num = platform_get_irq_byname(pdev, hvgr_get_irq_name(i));
+			if (irq_num > 0) {
+				irq->irq = (u32)irq_num;
+				irq->flags = irq_get_trigger_type(irq_num) & IRQF_TRIGGER_MASK;
+			} else {
+				dev_err(&pdev->dev, "get hvgr irqs %s failed (%d)",
+					hvgr_get_irq_name(i), irq_num);
+				return -ENXIO;
+			}
 		}
+#else
+		{
+			struct resource *r = platform_get_resource_byname(pdev,
+						IORESOURCE_IRQ, hvgr_get_irq_name(i));
+			if (r) {
+				irq->irq = (u32)r->start;
+				irq->flags = r->flags & IRQF_TRIGGER_MASK;
+			} else {
+				dev_err(&pdev->dev, "get hvgr irqs %s failed", hvgr_get_irq_name(i));
+				return -ENXIO;
+			}
+		}
+#endif
 	}
 	return 0;
 }
