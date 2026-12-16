@@ -10,8 +10,11 @@
 
 #include <linux/devfreq.h>
 #include <linux/io.h>
+#include <linux/ktime.h>
+#include <linux/moduleparam.h>
 #include <linux/mutex.h>
 #include <linux/pm_opp.h>
+#include <linux/pm_qos.h>
 #include <linux/slab.h>
 
 #include "hvgr_defs.h"
@@ -27,9 +30,20 @@
 #define CHARLOTTE_GPU_VOTE1_MASK	0x7fffU
 #define CHARLOTTE_GPU_VOTE1_WR_MASK	0x8000U
 
-#define CHARLOTTE_GPU_POLLING_MS	20U
-#define CHARLOTTE_GPU_UPTHRESHOLD	45U
-#define CHARLOTTE_GPU_DOWNDIFF		15U
+#define CHARLOTTE_GPU_POLLING_MS	10U
+#define CHARLOTTE_GPU_UPTHRESHOLD	20U
+#define CHARLOTTE_GPU_DOWNDIFF		8U
+#define CHARLOTTE_GPU_DEFAULT_MIN_MHZ	430U
+#define CHARLOTTE_GPU_DEFAULT_HOLD_MS	300U
+#define CHARLOTTE_GPU_DOWN_MAX_STEPS	2U
+
+static unsigned int gpu_min_mhz = CHARLOTTE_GPU_DEFAULT_MIN_MHZ;
+module_param(gpu_min_mhz, uint, 0644);
+MODULE_PARM_DESC(gpu_min_mhz, "Default minimum GPU frequency in MHz (279-750, default 430)");
+
+static unsigned int gpu_hold_ms = CHARLOTTE_GPU_DEFAULT_HOLD_MS;
+module_param(gpu_hold_ms, uint, 0644);
+MODULE_PARM_DESC(gpu_hold_ms, "Hold time in ms before stepping down from a boosted GPU frequency (default 300)");
 
 struct charlotte_gpu_opp {
 	unsigned long freq_hz;
@@ -60,9 +74,21 @@ struct charlotte_gpu_devfreq {
 	struct mutex lock;
 	bool gpu_powered;
 	unsigned long cur_freq_hz;
+	u64 last_boost_ns;
 	struct devfreq_simple_ondemand_data ondemand_data;
 	struct devfreq_dev_profile profile;
 };
+
+static unsigned int charlotte_gpu_freq_to_idx(unsigned long freq_hz)
+{
+	unsigned int i;
+
+	for (i = 0; i < ARRAY_SIZE(charlotte_gpu_opps); i++) {
+		if (charlotte_gpu_opps[i].freq_hz >= freq_hz)
+			return i;
+	}
+	return ARRAY_SIZE(charlotte_gpu_opps) - 1;
+}
 
 static struct charlotte_gpu_devfreq *g_charlotte_df;
 
@@ -114,10 +140,33 @@ static int charlotte_gpu_devfreq_target(struct device *dev,
 	dev_pm_opp_put(opp);
 
 	mutex_lock(&cdf->lock);
-	if (cdf->gpu_powered && target_hz != cdf->cur_freq_hz)
-		charlotte_gpu_hw_vote_hz(cdf, target_hz);
-	cdf->cur_freq_hz = target_hz;
-	*freq = target_hz;
+	{
+		u64 now_ns = ktime_get_ns();
+		unsigned int hold = READ_ONCE(gpu_hold_ms);
+
+		if (target_hz >= cdf->cur_freq_hz) {
+			if (target_hz > cdf->cur_freq_hz ||
+			    target_hz >= charlotte_gpu_opps[ARRAY_SIZE(charlotte_gpu_opps) - 1].freq_hz)
+				cdf->last_boost_ns = now_ns;
+		} else {
+			if (hold > 0 &&
+			    now_ns - cdf->last_boost_ns < (u64)hold * NSEC_PER_MSEC) {
+				target_hz = cdf->cur_freq_hz;
+			} else {
+				unsigned int cur_idx = charlotte_gpu_freq_to_idx(cdf->cur_freq_hz);
+				unsigned int floor_idx = (cur_idx > CHARLOTTE_GPU_DOWN_MAX_STEPS) ?
+					(cur_idx - CHARLOTTE_GPU_DOWN_MAX_STEPS) : 0;
+
+				if (target_hz < charlotte_gpu_opps[floor_idx].freq_hz)
+					target_hz = charlotte_gpu_opps[floor_idx].freq_hz;
+			}
+		}
+
+		if (cdf->gpu_powered && target_hz != cdf->cur_freq_hz)
+			charlotte_gpu_hw_vote_hz(cdf, target_hz);
+		cdf->cur_freq_hz = target_hz;
+		*freq = target_hz;
+	}
 	mutex_unlock(&cdf->lock);
 
 	return 0;
@@ -211,6 +260,7 @@ int hvgr_charlotte_devfreq_init(struct hvgr_device *gdev)
 
 	/* Start at top OPP (750 MHz) so boot/login animation runs at full speed */
 	cdf->cur_freq_hz = charlotte_gpu_opps[ARRAY_SIZE(charlotte_gpu_opps) - 1].freq_hz;
+	cdf->last_boost_ns = ktime_get_ns();
 	charlotte_gpu_hw_vote_hz(cdf, cdf->cur_freq_hz);
 
 	cdf->ondemand_data.upthreshold = CHARLOTTE_GPU_UPTHRESHOLD;
@@ -241,12 +291,22 @@ int hvgr_charlotte_devfreq_init(struct hvgr_device *gdev)
 		goto err_opp;
 	}
 
+	if (gpu_min_mhz > 279) {
+		unsigned int min_mhz = min(gpu_min_mhz, 750U);
+
+		(void)dev_pm_qos_update_request(&cdf->df->user_min_freq_req,
+						min_mhz * 1000U);
+	}
+
 	dev_info(gdev->dev,
-		 "charlotte-gpufreq: Maleoon 910 devfreq active (%lu-%lu MHz, cur=%lu MHz, gov=%s)\n",
+		 "charlotte-gpufreq: Maleoon 910 devfreq active (%lu-%lu MHz, floor=%u MHz, cur=%lu MHz, poll=%ums, up=%u%%, hold=%ums)\n",
 		 charlotte_gpu_opps[0].freq_hz / 1000000UL,
 		 charlotte_gpu_opps[ARRAY_SIZE(charlotte_gpu_opps) - 1].freq_hz / 1000000UL,
+		 gpu_min_mhz,
 		 charlotte_gpu_hw_read_hz(cdf) / 1000000UL,
-		 DEVFREQ_GOV_SIMPLE_ONDEMAND);
+		 CHARLOTTE_GPU_POLLING_MS,
+		 CHARLOTTE_GPU_UPTHRESHOLD,
+		 gpu_hold_ms);
 
 	return 0;
 
@@ -281,6 +341,9 @@ void hvgr_charlotte_devfreq_resume(void)
 
 	mutex_lock(&cdf->lock);
 	cdf->gpu_powered = true;
+	/* Wake from GPU power-down at full speed to avoid first-frame stutter */
+	cdf->cur_freq_hz = charlotte_gpu_opps[ARRAY_SIZE(charlotte_gpu_opps) - 1].freq_hz;
+	cdf->last_boost_ns = ktime_get_ns();
 	charlotte_gpu_hw_vote_hz(cdf, cdf->cur_freq_hz);
 	mutex_unlock(&cdf->lock);
 
