@@ -197,8 +197,9 @@ static struct vm_area_struct *hvgr_mem_find_vma(struct hvgr_ctx * const ctx, uns
 	vma = find_vma(ctx->mem_ctx.process_mm, addr);
 #ifndef CONFIG_LIBLINUX
 	if (unlikely(vma == NULL || vma->vm_ops != hvgr_mem_get_vm_opts())) {
-		hvgr_err(ctx->gdev, HVGR_MEM, "cant find vma for 0x%lx vma %s null",
-			addr, (vma == NULL ? "is" : "is not"));
+		if (!(current->flags & PF_EXITING))
+			hvgr_err(ctx->gdev, HVGR_MEM, "cant find vma for 0x%lx vma %s null",
+				addr, (vma == NULL ? "is" : "is not"));
 		return NULL;
 	}
 
