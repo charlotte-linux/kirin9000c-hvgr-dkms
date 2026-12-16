@@ -66,6 +66,11 @@ static void hvgr_update_devfreq_status(int status)
 		gpufreq_devfreq_suspend();
 	else
 		return;
+#else
+	if (status == HVGR_DEVFREQ_RESUME)
+		hvgr_charlotte_devfreq_resume();
+	else if (status == HVGR_DEVFREQ_SUSPEND)
+		hvgr_charlotte_devfreq_suspend();
 #endif
 }
 

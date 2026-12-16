@@ -30,6 +30,12 @@ void hvgr_pm_start_timer(struct hvgr_device *gdev);
 void hvgr_pm_cancel_timer(struct hvgr_device *gdev);
 
 void hvgr_pm_dvfs_gpu_reset_proc(struct hvgr_device *gdev);
+void hvgr_pm_get_dvfs_action(struct hvgr_device *gdev);
+
+int hvgr_charlotte_devfreq_init(struct hvgr_device *gdev);
+void hvgr_charlotte_devfreq_term(struct hvgr_device *gdev);
+void hvgr_charlotte_devfreq_suspend(void);
+void hvgr_charlotte_devfreq_resume(void);
 
 #ifdef CONFIG_GPUFREQ_INDEPDENT
 int hvgr_pm_gpufreq_init(struct hvgr_device *gdev);

@@ -20,6 +20,7 @@ SRC += \
 	$(HVGR_ROOT)/pm/power/hvgr_pm_gpu_reset.c \
 	$(HVGR_ROOT)/pm/driver/hvgr_pm_driver_base.c \
 	$(HVGR_ROOT)/pm/dvfs/hvgr_pm_dvfs.c \
+	$(HVGR_ROOT)/pm/dvfs/hvgr_charlotte_devfreq.c \
 	$(HVGR_ROOT)/pm/dfx/hvgr_pm_dfx.c \
 	$(HVGR_ROOT)/pm/driver/$(CHIP_VER_DIR)/hvgr_pm_driver_adapt.c
 

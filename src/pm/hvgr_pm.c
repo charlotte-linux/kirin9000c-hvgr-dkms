@@ -197,11 +197,13 @@ int hvgr_pm_init(struct hvgr_device * const gdev)
 
 	hvgr_pm_driver_hw_init(gdev);
 	hvgr_pm_policy_init(gdev);
+	(void)hvgr_charlotte_devfreq_init(gdev);
 	return 0;
 }
 
 void hvgr_pm_term(struct hvgr_device *gdev)
 {
+	hvgr_charlotte_devfreq_term(gdev);
 	/* Set power policy to job demand, so gpu can be power off. */
 	atomic_set(&gdev->pm_dev.pm_pwr.cur_policy, HVGR_PM_JOB_DEMAND);
 	/* Power off gpu when pm term. */
