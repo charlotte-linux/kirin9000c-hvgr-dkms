@@ -39,6 +39,8 @@ typedef enum {
 typedef struct {
 	uint32_t num;
 	uint64_t mem_addr_pointer[WQ_JIT_NUMS];
+	/* B250 UMD ABI: second JIT address writeback pointer (grows wq_work_entry 360 -> 552 B) */
+	uint64_t mem_addr_pointer_bk[WQ_JIT_NUMS];
 	uint32_t mem_request_size[WQ_JIT_NUMS];
 } wq_opt_para_jit_memory;
 

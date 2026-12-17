@@ -194,7 +194,8 @@ void __attribute__((weak)) datan_jobtrace_set_value(uint64_t *addr, uint64_t val
 }
 
 static hvgr_wq_opt_ret hvgr_wq_opt_alloc_jit_memory_helper(struct hvgr_cq_ctx * const
-	cq_ctx, uint64_t mem_addr_pointer, uint64_t mem_request_size, uint64_t *jitaddr_ret)
+	cq_ctx, uint64_t mem_addr_pointer, uint64_t mem_addr_pointer_bk,
+	uint64_t mem_request_size, uint64_t *jitaddr_ret)
 {
 	uint64_t jit_addr_for_usr;
 	uint64_t jitaddr;
@@ -208,6 +209,8 @@ static hvgr_wq_opt_ret hvgr_wq_opt_alloc_jit_memory_helper(struct hvgr_cq_ctx * 
 	hvgr_info(cq_ctx->ctx->gdev, HVGR_CQ, "%s jit mem=0x%llx, mem_addr_pointer=0x%llx",
 		__func__, jit_addr_for_usr, mem_addr_pointer);
 	ret = hvgr_mem_rw(cq_ctx->ctx, mem_addr_pointer, &jit_addr_for_usr, true);
+	if (ret == 0 && mem_addr_pointer_bk != 0)
+		ret = hvgr_mem_rw(cq_ctx->ctx, mem_addr_pointer_bk, &jit_addr_for_usr, true);
 	if (ret != 0) {
 		hvgr_err(cq_ctx->ctx->gdev, HVGR_CQ, "hvgr %s write jit mem fail, ret=%d",
 			__func__, ret);
@@ -249,7 +252,9 @@ static hvgr_wq_opt_ret hvgr_wq_opt_alloc_jit_memory(struct hvgr_cq_ctx * const c
 
 	hvgr_info(cq_ctx->ctx->gdev, HVGR_CQ, "%s alloc jit mem entrys %u", __func__, num);
 	for (idx = 0; idx < num; idx++) {
-		ret = hvgr_wq_opt_alloc_jit_memory_helper(cq_ctx, para->mem_addr_pointer[idx],
+		ret = hvgr_wq_opt_alloc_jit_memory_helper(cq_ctx,
+			para->mem_addr_pointer[idx],
+			para->mem_addr_pointer_bk[idx],
 			(uint64_t)para->mem_request_size[idx], &jit_addr[idx]);
 		if (ret != WQ_RET_PASS) {
 			alloc_idx = idx;
