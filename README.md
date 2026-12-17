@@ -9,7 +9,7 @@
 ## 主要适配内容
 
 - 适配 Linux 6.18 内核 API（VM/MMU、DMA-BUF、workqueue、timer、platform/regulator 接口等），通过 `/dev/hvgr0` 暴露与原厂 `libGFX_hisi.so` 兼容的 ioctl 接口。
-- 零拷贝 PRIME DMA-BUF 共享，直接对接 `linux-kirin9000c-lts` 中的 `hisi-dpu` DRM/KMS 与 [maleoon910-wayland-compat](https://github.com/meanlint/maleoon910-wayland-compat)。
+- 零拷贝 PRIME DMA-BUF 共享，直接对接 `linux-kirin9000c-lts` 中的 `hisi-dpu` DRM/KMS 与 [maleoon910-wayland-compat](https://github.com/charlotte-linux/maleoon910-wayland-compat)。
 - **B250 Vulkan 队列 ABI 对齐**：补齐 `wq_opt_para_jit_memory` 中的第二组写回指针数组，使 `sizeof(wq_work_entry)` 从 B236 的 `360` 字节对齐到 B250 的 `552` 字节，修复 Vulkan 队列分配失败（如 GTK4 / Flatseal）。
 - **Maleoon 910 动态调频（`hvgr_charlotte_devfreq.c`）**：接入标准 Linux `devfreq`（`/sys/class/devfreq/e9fc0000.hvgr`），通过 `hw_vote1`（`0xe9f40000`）在原厂 13 档 OPP（`279–750 MHz`）间动态调频，针对桌面交互启用了 `10 ms` 轮询、`20%` 升频阈值、`300 ms` 升频保持与阶梯缓降。
 
@@ -17,7 +17,7 @@
 
 1. 已编译好的内核构建目录（如 `../linux-kirin9000c-lts/build/obj-6.18`）或对应内核 headers。
 2. 从原厂麒麟/UOS 分区提取 GPU 固件并放到 `/lib/firmware/jmcp_riscv_cf.bin`。
-3. 用户态图形栈请配合 [maleoon910-wayland-compat](https://github.com/meanlint/maleoon910-wayland-compat)。
+3. 用户态图形栈请配合 [maleoon910-wayland-compat](https://github.com/charlotte-linux/maleoon910-wayland-compat)。
 
 ## 编译与安装
 
