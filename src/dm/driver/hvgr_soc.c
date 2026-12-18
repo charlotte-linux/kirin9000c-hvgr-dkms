@@ -351,6 +351,7 @@ static const struct dev_pm_ops hvgr_pm_ops = {
 	.resume = hvgr_pm_resume_ops,
 	.freeze = hvgr_pm_suspend_ops_freeze,
 	.thaw = hvgr_pm_resume_ops_thaw,
+	.poweroff = hvgr_pm_suspend_ops_freeze,
 	.restore = hvgr_pm_resume_ops_restore,
 #ifdef CONFIG_HVGR_GPU_RT_PM
 	.runtime_suspend = hvgr_pm_runtime_suspend_ops,
