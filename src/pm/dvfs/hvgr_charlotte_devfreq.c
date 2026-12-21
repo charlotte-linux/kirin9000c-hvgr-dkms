@@ -9,6 +9,7 @@
  */
 
 #include <linux/devfreq.h>
+#include <linux/devfreq_cooling.h>
 #include <linux/io.h>
 #include <linux/ktime.h>
 #include <linux/moduleparam.h>
@@ -16,6 +17,7 @@
 #include <linux/pm_opp.h>
 #include <linux/pm_qos.h>
 #include <linux/slab.h>
+#include <linux/thermal.h>
 
 #include "hvgr_defs.h"
 #include "hvgr_dm_api.h"
@@ -70,6 +72,7 @@ static const struct charlotte_gpu_opp charlotte_gpu_opps[] = {
 struct charlotte_gpu_devfreq {
 	struct hvgr_device *gdev;
 	struct devfreq *df;
+	struct thermal_cooling_device *cdev;
 	void __iomem *hv_base;
 	struct mutex lock;
 	bool gpu_powered;
@@ -149,8 +152,18 @@ static int charlotte_gpu_devfreq_target(struct device *dev,
 			    target_hz >= charlotte_gpu_opps[ARRAY_SIZE(charlotte_gpu_opps) - 1].freq_hz)
 				cdf->last_boost_ns = now_ns;
 		} else {
-			if (hold > 0 &&
-			    now_ns - cdf->last_boost_ns < (u64)hold * NSEC_PER_MSEC) {
+			unsigned long qos_max_khz =
+				(unsigned long)dev_pm_qos_read_value(dev, DEV_PM_QOS_MAX_FREQUENCY);
+			unsigned long qos_max_hz =
+				(qos_max_khz && qos_max_khz != PM_QOS_MAX_FREQUENCY_DEFAULT_VALUE) ?
+				qos_max_khz * 1000UL : 0;
+
+			if (qos_max_hz && cdf->cur_freq_hz > qos_max_hz) {
+				/* Thermal/QoS ceiling always overrides boost hold */
+				if (target_hz > qos_max_hz)
+					target_hz = qos_max_hz;
+			} else if (hold > 0 &&
+				   now_ns - cdf->last_boost_ns < (u64)hold * NSEC_PER_MSEC) {
 				target_hz = cdf->cur_freq_hz;
 			} else {
 				unsigned int cur_idx = charlotte_gpu_freq_to_idx(cdf->cur_freq_hz);
@@ -298,6 +311,16 @@ int hvgr_charlotte_devfreq_init(struct hvgr_device *gdev)
 						min_mhz * 1000U);
 	}
 
+	if (IS_ENABLED(CONFIG_DEVFREQ_THERMAL) && gdev->dev->of_node) {
+		cdf->cdev = of_devfreq_cooling_register(gdev->dev->of_node, cdf->df);
+		if (IS_ERR(cdf->cdev)) {
+			dev_warn(gdev->dev,
+				 "charlotte-gpufreq: thermal cooling registration failed: %ld\n",
+				 PTR_ERR(cdf->cdev));
+			cdf->cdev = NULL;
+		}
+	}
+
 	dev_info(gdev->dev,
 		 "charlotte-gpufreq: Maleoon 910 devfreq active (%lu-%lu MHz, floor=%u MHz, cur=%lu MHz, poll=%ums, up=%u%%, hold=%ums)\n",
 		 charlotte_gpu_opps[0].freq_hz / 1000000UL,
@@ -359,6 +382,11 @@ void hvgr_charlotte_devfreq_term(struct hvgr_device *gdev)
 		return;
 
 	g_charlotte_df = NULL;
+
+	if (cdf->cdev) {
+		devfreq_cooling_unregister(cdf->cdev);
+		cdf->cdev = NULL;
+	}
 
 	if (cdf->df) {
 		devfreq_remove_device(cdf->df);
