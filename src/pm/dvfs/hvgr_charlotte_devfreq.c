@@ -1,5 +1,7 @@
-// SPDX-License-Identifier: GPL-2.0
+// SPDX-License-Identifier: GPL-2.0-only
 /*
+ * Copyright (c) 2026 charlotte-linux contributors
+ *
  * HiSilicon Kirin 9000C ("charlotte") Maleoon 910 GPU devfreq driver.
  *
  * Scales Maleoon 910 dynamically across its 13 stock W515x OPPs
