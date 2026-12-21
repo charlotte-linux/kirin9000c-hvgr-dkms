@@ -23,14 +23,17 @@
 ## 编译与安装
 
 ```bash
-# 指定内核构建目录编译
+# 在当前运行内核下直接编译（默认使用 /lib/modules/$(uname -r)/build）
+make
+
+# 或指定自定义内核构建目录编译
 make KDIR=../linux-kirin9000c-lts/build/obj-6.18
 
 # 如果当前系统已有 /vendor/firmware/jmcp_riscv_cf.bin，可顺手安装固件
 make install-firmware
 
-# 安装到 /lib/modules/<krel>/extra/hvgr_kmd.ko 并运行 depmod
-make install KDIR=../linux-kirin9000c-lts/build/obj-6.18
+# 安装到 /lib/modules/<krel>/extra/hvgr_kmd.ko 并自动运行 depmod
+make install
 ```
 
 > 若目标内核开启了 `CONFIG_DEBUG_INFO_BTF_MODULES=y`，每次重新链接 `vmlinux` 后请执行 `make clean && make install` 重新生成匹配的模块 BTF。

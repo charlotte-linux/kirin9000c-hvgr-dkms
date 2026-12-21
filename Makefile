@@ -1,6 +1,6 @@
 SHELL := /bin/bash
 
-KDIR ?= $(abspath ../linux-kirin9000c-lts/build/obj-6.18)
+KDIR ?= /lib/modules/$(shell uname -r)/build
 JOBS ?= $(shell nproc)
 INSTALL_MOD_DIR ?= extra
 
@@ -14,6 +14,9 @@ clean:
 
 install: all
 	sudo $(MAKE) -C "$(KDIR)" M="$(CURDIR)" ARCH=arm64 INSTALL_MOD_DIR="$(INSTALL_MOD_DIR)" modules_install
+	@KREL=$$(cat "$(KDIR)/include/config/kernel.release" 2>/dev/null || uname -r); \
+	echo "[hvgr] Running depmod -a $${KREL}"; \
+	sudo depmod -a "$${KREL}"
 
 install-firmware:
 	@if [[ -f /vendor/firmware/jmcp_riscv_cf.bin ]]; then \
