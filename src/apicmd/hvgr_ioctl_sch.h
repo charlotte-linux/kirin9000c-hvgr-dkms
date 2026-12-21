@@ -24,6 +24,7 @@
 #define HVGR_IOCTL_CMD_RECORD_TOKEN       (HVGR_IOCTL_SCH_SUB_MODULE_SCHED + 7)
 #define HVGR_IOCTL_CMD_INIT_ENTRY_ADDR    (HVGR_IOCTL_SCH_SUB_MODULE_SCHED + 8)
 #define HVGR_IOCTL_CMD_MOD_QUEUE_PRIV     (HVGR_IOCTL_SCH_SUB_MODULE_SCHED + 9)
+#define HVGR_IOCTL_CMD_EXPORT_CQ_SYNC_FD  (HVGR_IOCTL_SCH_SUB_MODULE_SCHED + 10)
 
 union hvgr_ioctl_para_alloc_cq {
 	struct {
@@ -136,4 +137,26 @@ union hvgr_ioctl_para_mod_queue_priv {
 
 #define HVGR_IOCTL_MOD_QUEUE_PRIV \
 	_IOW(HVGR_IOCTL_MODULE_SCH, HVGR_IOCTL_CMD_MOD_QUEUE_PRIV, union hvgr_ioctl_para_mod_queue_priv)
+
+#define HVGR_CQ_SYNC_FLAG_WAIT_SUBMIT     (1U << 0)
+#define HVGR_CQ_SYNC_FLAG_DMABUF_WRITE    (1U << 1)
+#define HVGR_CQ_SYNC_FLAG_DMABUF_READ     (1U << 2)
+#define HVGR_CQ_SYNC_FLAG_QUERY_SEQ_ONLY  (1U << 3)
+
+union hvgr_ioctl_para_export_cq_sync_fd {
+	struct {
+		uint32_t flags;
+		int32_t  dmabuf_fd;
+		uint64_t wait_seq;
+	} in;
+	struct {
+		int32_t  sync_fd;
+		uint32_t reserved;
+		uint64_t submit_seq;
+	} out;
+};
+
+#define HVGR_IOCTL_EXPORT_CQ_SYNC_FD \
+	_IOWR(HVGR_IOCTL_MODULE_SCH, HVGR_IOCTL_CMD_EXPORT_CQ_SYNC_FD, \
+	union hvgr_ioctl_para_export_cq_sync_fd)
 #endif

@@ -243,6 +243,8 @@ struct hvgr_cq_ctx {
 	struct work_struct order_dump_work;
 	struct work_struct sync_dump_work;
 #endif
+	struct list_head resv_fence_list;
+	atomic_t resv_fence_wanted;
 };
 
 struct hvgr_cq_semp_info {
@@ -323,6 +325,8 @@ struct hvgr_cq_ctx_data {
 
 	uint64_t dma_fence_ctx;
 	atomic_t dma_fence_seqno;
+	atomic64_t submit_seq;
+	wait_queue_head_t submit_wq;
 
 	spinlock_t callback_lock;
 	struct token_callback_data *token_callback[CQ_TOKEN_NUMS];
@@ -533,6 +537,7 @@ struct hvgr_cq_dev {
 #if (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 10, 0))
 	struct ida queue_ida;
 #endif
+	struct list_head completed_resv_fences;
 };
 
 struct cq_cmdq_inline_head_protect {

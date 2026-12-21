@@ -392,7 +392,8 @@ static enum hrtimer_restart kmd_cq_schedule_timer(struct hrtimer *timer)
 	if (gcqctx->protect_mode_info.protected_mode)
 		empty = true;
 
-	if ((cq_ctx->running_counter == 0) || !empty) {
+	if ((cq_ctx->running_counter == 0) || !empty ||
+		atomic_xchg(&cq_ctx->resv_fence_wanted, 0) != 0) {
 		hvgr_info(gdev, HVGR_SCH,
 			"[cq]: %s empty(%d), ctx_%u(%d), (%d:%d), s(%d), run_cnt(%d).",
 			__func__, empty, cq_ctx->ctx->id, cq_ctx->queue_id,
@@ -650,6 +651,10 @@ void hvgr_cq_schedule_cq_out(struct hvgr_cq_ctx * const cq_ctx, bool enqueue_fla
 	}
 
 exit:
+	hvgr_cq_resv_fence_collect_locked(cq_ctx, &gcqctx->completed_resv_fences,
+		cq_ctx->status != CQ_STATUS_PENDING,
+		cq_ctx->status == CQ_STATUS_ERROR ? -ECANCELED : 0);
+
 	if (gcqctx->gpu_sch_sts == HVGR_GPU_IDLE)
 		wake_up(&gcqctx->stop_queue_done_wait);
 
@@ -1025,6 +1030,9 @@ long hvgr_cq_schedule_submit(struct hvgr_ctx * const ctx, uint32_t queue_id)
 	spin_unlock_irqrestore(&gcqctx->schedule_lock, flags);
 	mutex_unlock(&gcqctx->submit_lock);
 
+	atomic64_inc(&ctx->ctx_cq.submit_seq);
+	wake_up_all(&ctx->ctx_cq.submit_wq);
+
 	return 0;
 }
 
@@ -1269,6 +1277,7 @@ long hvgr_cq_schedule_init(struct hvgr_device * const gdev)
 	spin_lock_init(&gcqctx->protect_mode_switch);
 	mutex_init(&gcqctx->submit_lock);
 	mutex_init(&gcqctx->err_recover_lock);
+	INIT_LIST_HEAD(&gcqctx->completed_resv_fences);
 
 	hvgr_cq_schedule_data_init(gdev);
 	hvgr_sch_policy_manager_init(gcqctx);
@@ -1461,6 +1470,7 @@ void hvgr_cq_dispatch_err_info(struct hvgr_device *gdev, struct hvgr_cq_ctx *cqc
 			gcqctx->protect_mode_info.running_queue = NULL;
 	}
 	spin_unlock_irqrestore(&gcqctx->schedule_lock, flags);
+	hvgr_cq_resv_fence_flush_completed(gdev);
 
 #ifdef CONFIG_HVGR_DFX_MEM_DUMP
 	/* a fail queue happened and is waiting for dumping  */
@@ -1712,9 +1722,11 @@ void hvgr_cq_schedule_irq(struct hvgr_device * const gdev)
 
 		if (gcqctx->gpu_sch_sts == HVGR_GPU_IDLE) {
 			spin_unlock_irqrestore(&gdev->cq_dev.schedule_lock, flags);
+			hvgr_cq_resv_fence_flush_completed(gdev);
 			break;
 		}
 		spin_unlock_irqrestore(&gdev->cq_dev.schedule_lock, flags);
+		hvgr_cq_resv_fence_flush_completed(gdev);
 		irq_top = hvgr_read_reg(gdev, cq_control_reg(gdev, CQ_IRQ_TOP));
 	}
 }

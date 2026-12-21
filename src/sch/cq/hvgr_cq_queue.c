@@ -8,6 +8,7 @@
  */
 
 #include "hvgr_cq_queue.h"
+#include "hvgr_cq.h"
 
 #include <linux/kernel.h>
 #include <linux/spinlock.h>
@@ -373,6 +374,8 @@ struct hvgr_cq_ctx *hvgr_cq_alloc_queue(struct hvgr_ctx * const ctx, uint32_t so
 	}
 
 	init_waitqueue_head(&cq_ctx->queue_done_wait);
+	INIT_LIST_HEAD(&cq_ctx->resv_fence_list);
+	atomic_set(&cq_ctx->resv_fence_wanted, 0);
 
 	/* Alloc hardware memory */
 	if (!hvgr_cq_alloc_queue_memory(cq_ctx, ctx, all_entry_size)) {
@@ -454,6 +457,17 @@ void hvgr_cq_free_queue(struct hvgr_ctx * const ctx, struct hvgr_cq_ctx *cq_ctx)
 	cq_schtime_dfx = &cq_ctx->cq_schtime_dfx;
 #endif
 	del_timer_sync(&cq_ctx->backup_timer);
+
+	{
+		unsigned long irq_flags;
+		struct hvgr_cq_dev *gcqctx_free = &ctx->gdev->cq_dev;
+
+		spin_lock_irqsave(&gcqctx_free->schedule_lock, irq_flags);
+		hvgr_cq_resv_fence_collect_locked(cq_ctx,
+			&gcqctx_free->completed_resv_fences, true, -ECANCELED);
+		spin_unlock_irqrestore(&gcqctx_free->schedule_lock, irq_flags);
+		hvgr_cq_resv_fence_flush_completed(ctx->gdev);
+	}
 
 	if (ctx->ctx_cq.token_callback_wq != NULL)
 #if (LINUX_VERSION_CODE < KERNEL_VERSION(5, 10, 0))

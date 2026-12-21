@@ -70,6 +70,14 @@ long hvgr_ioctl_init_entry_addr(struct hvgr_ctx * const ctx,
 long hvgr_ioctl_mod_queue_priv(struct hvgr_ctx * const ctx,
 	union hvgr_ioctl_para_mod_queue_priv * const para);
 
+long hvgr_ioctl_export_cq_sync_fd(struct hvgr_ctx * const ctx,
+	union hvgr_ioctl_para_export_cq_sync_fd * const para);
+
+void hvgr_cq_resv_fence_collect_locked(struct hvgr_cq_ctx * const cq_ctx,
+	struct list_head * const done_list, bool force_all, int err);
+
+void hvgr_cq_resv_fence_flush_completed(struct hvgr_device * const gdev);
+
 void hvgr_cq_enable(struct hvgr_device * const gdev, uint32_t mode, uint32_t sch_flag);
 
 void hvgr_cq_intr_switch(struct hvgr_device * const gdev, uint32_t flag);

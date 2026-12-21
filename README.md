@@ -11,6 +11,7 @@
 - 适配 Linux 6.18 内核 API（VM/MMU、DMA-BUF、workqueue、timer、platform/regulator 接口等），通过 `/dev/hvgr0` 暴露与原厂 `libGFX_hisi.so` 兼容的 ioctl 接口。
 - 零拷贝 PRIME DMA-BUF 共享，直接对接 `linux-kirin9000c-lts` 中的 `hisi-dpu` DRM/KMS 与 [maleoon910-wayland-compat](https://github.com/charlotte-linux/maleoon910-wayland-compat)。
 - **B250 Vulkan 队列 ABI 对齐**：补齐 `wq_opt_para_jit_memory` 中的第二组写回指针数组，使 `sizeof(wq_work_entry)` 从 B236 的 `360` 字节对齐到 B250 的 `552` 字节，修复 Vulkan 队列分配失败（如 GTK4 / Flatseal）。
+- **GPU CQ 异步 `dma_fence` / `dma_resv` 导出（`HVGR_IOCTL_EXPORT_CQ_SYNC_FD`）**：跟踪每条 CQ 队列的提交序号与环形缓冲完成进度，在硬件 `STOP` 中断确认流水线排空后释放 `dma_fence`，支持导出标准 Linux `sync_file` 并可选直接附加到指定 DMA-BUF 的 `dma_resv`（读写围栏），为 KWin 6、Chromium/Electron 与 `charlotte_dpu_drm` 提供零阻塞异步同步。
 - **Maleoon 910 动态调频（`hvgr_charlotte_devfreq.c`）**：接入标准 Linux `devfreq`（`/sys/class/devfreq/e9fc0000.hvgr`），通过 `hw_vote1`（`0xe9f40000`）在原厂 13 档 OPP（`279–750 MHz`）间动态调频，针对桌面交互启用了 `10 ms` 轮询、`20%` 升频阈值、`300 ms` 升频保持与阶梯缓降。
 
 ## 前置依赖
