@@ -538,6 +538,8 @@ struct hvgr_cq_dev {
 	struct ida queue_ida;
 #endif
 	struct list_head completed_resv_fences;
+	struct list_head active_resv_fences;
+	struct delayed_work resv_fence_watchdog;
 };
 
 struct cq_cmdq_inline_head_protect {

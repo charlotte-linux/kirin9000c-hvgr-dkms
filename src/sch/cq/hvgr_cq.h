@@ -73,6 +73,12 @@ long hvgr_ioctl_mod_queue_priv(struct hvgr_ctx * const ctx,
 long hvgr_ioctl_export_cq_sync_fd(struct hvgr_ctx * const ctx,
 	union hvgr_ioctl_para_export_cq_sync_fd * const para);
 
+void hvgr_cq_resv_fence_init(struct hvgr_device * const gdev);
+
+void hvgr_cq_resv_fence_term(struct hvgr_device * const gdev);
+
+bool hvgr_cq_resv_fence_has_ready_locked(struct hvgr_cq_ctx * const cq_ctx);
+
 void hvgr_cq_resv_fence_collect_locked(struct hvgr_cq_ctx * const cq_ctx,
 	struct list_head * const done_list, bool force_all, int err);
 

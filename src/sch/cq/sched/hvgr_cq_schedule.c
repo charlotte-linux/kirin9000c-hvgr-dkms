@@ -393,7 +393,8 @@ static enum hrtimer_restart kmd_cq_schedule_timer(struct hrtimer *timer)
 		empty = true;
 
 	if ((cq_ctx->running_counter == 0) || !empty ||
-		atomic_xchg(&cq_ctx->resv_fence_wanted, 0) != 0) {
+		atomic_xchg(&cq_ctx->resv_fence_wanted, 0) != 0 ||
+		hvgr_cq_resv_fence_has_ready_locked(cq_ctx)) {
 		hvgr_info(gdev, HVGR_SCH,
 			"[cq]: %s empty(%d), ctx_%u(%d), (%d:%d), s(%d), run_cnt(%d).",
 			__func__, empty, cq_ctx->ctx->id, cq_ctx->queue_id,
@@ -1121,7 +1122,9 @@ void hvgr_cq_schedule_unsubmit(struct hvgr_ctx * const ctx, struct hvgr_cq_ctx *
 	/* fall through */
 	case CQ_STATUS_PENDING:
 		(void)hvgr_cq_schedule_unqueue(gcqctx, cq_ctx);
-	/* fall through */
+		hvgr_cq_resv_fence_collect_locked(cq_ctx,
+			&gcqctx->completed_resv_fences, true, -ECANCELED);
+		break;
 	case CQ_STATUS_IDLE:
 	/* fall through */
 	case CQ_STATUS_DIVE:
@@ -1133,14 +1136,17 @@ void hvgr_cq_schedule_unsubmit(struct hvgr_ctx * const ctx, struct hvgr_cq_ctx *
 	/* fall through */
 		/* not possible, stopped will change to idle or pending. */
 	case CQ_STATUS_ERROR:
-	/* fall through */
 		/* just wait for errflow clear. */
+		hvgr_cq_resv_fence_collect_locked(cq_ctx,
+			&gcqctx->completed_resv_fences, true, -ECANCELED);
+		break;
 	case CQ_STATUS_STOPPING:
 		/* just wait for irq or clear. */
 		break;
 	}
 
 	spin_unlock_irqrestore(&gcqctx->schedule_lock, flags);
+	hvgr_cq_resv_fence_flush_completed(ctx->gdev);
 	wait_event(cq_ctx->queue_done_wait, hvgr_cq_schedule_check_end(cq_ctx));
 
 	hvgr_cq_sched_update_dvfs_status(cq_ctx, HVGR_THRO_IDLE, HVGR_THRO_ACTION_RESTORE_INITAL);
@@ -1277,7 +1283,7 @@ long hvgr_cq_schedule_init(struct hvgr_device * const gdev)
 	spin_lock_init(&gcqctx->protect_mode_switch);
 	mutex_init(&gcqctx->submit_lock);
 	mutex_init(&gcqctx->err_recover_lock);
-	INIT_LIST_HEAD(&gcqctx->completed_resv_fences);
+	hvgr_cq_resv_fence_init(gdev);
 
 	hvgr_cq_schedule_data_init(gdev);
 	hvgr_sch_policy_manager_init(gcqctx);
@@ -1302,6 +1308,7 @@ void hvgr_cq_schedule_term(struct hvgr_device * const gdev)
 			cq_chn->timer_running_flag = false;
 		}
 	}
+	hvgr_cq_resv_fence_term(gdev);
 }
 
 void hvgr_cq_schedule_stop_submit(struct hvgr_device * const gdev)
@@ -1539,6 +1546,25 @@ void hvgr_cq_clean_kernel_resource_byctx(struct hvgr_device *gdev, struct hvgr_c
 
 	/* 3. flush token list, need clear wait. */
 	hvgr_token_clean_all(ctx, false);
+
+	/* 3b. cancel any pending resv_fences belonging to this ctx. */
+	{
+		struct hvgr_cq_dev * const gcqctx = &gdev->cq_dev;
+		unsigned long flags;
+		uint32_t idx;
+
+		spin_lock_irqsave(&gcqctx->schedule_lock, flags);
+		for (idx = 0; idx < ARRAY_SIZE(ctx->ctx_cq.cq_ctx); idx++) {
+			struct hvgr_cq_ctx *q = &ctx->ctx_cq.cq_ctx[idx];
+
+			if (q->sw_wr_ctx == NULL)
+				continue;
+			hvgr_cq_resv_fence_collect_locked(q,
+				&gcqctx->completed_resv_fences, true, -ECANCELED);
+		}
+		spin_unlock_irqrestore(&gcqctx->schedule_lock, flags);
+		hvgr_cq_resv_fence_flush_completed(gdev);
+	}
 
 	/* 4. clear softq getindex and recover wq_entry_list. */
 	hvgr_cq_schedule_recover_wq_byctx(gdev, ctx);

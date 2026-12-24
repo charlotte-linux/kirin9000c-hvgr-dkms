@@ -16,8 +16,10 @@
 #include <linux/dma-fence-array.h>
 #include <linux/dma-resv.h>
 #include <linux/file.h>
+#include <linux/jiffies.h>
 #include <linux/slab.h>
 #include <linux/sync_file.h>
+#include <linux/workqueue.h>
 #include <securec.h>
 
 #include "hvgr_regmap.h"
@@ -410,11 +412,16 @@ void hvgr_cq_intr_switch(struct hvgr_device * const gdev, uint32_t flag)
 
 /* ==================== CQ dma_fence / dma_resv sync export ==================== */
 
+#define HVGR_CQ_RESV_FENCE_TIMEOUT_MS   2000U
+#define HVGR_CQ_RESV_FENCE_WATCHDOG_MS  500U
+
 struct hvgr_cq_resv_fence {
 	struct dma_fence base;
 	struct list_head node;
+	struct list_head active_node;
 	struct hvgr_cq_ctx *cq_ctx;
 	uint32_t submit_put_index;
+	unsigned long expire_jiffies;
 };
 
 static DEFINE_SPINLOCK(hvgr_cq_resv_fence_lock);
@@ -465,6 +472,24 @@ static inline bool hvgr_cq_ring_index_reached(uint32_t get_idx, uint32_t target_
 
 /*
  * Must be called with gdev->cq_dev.schedule_lock held.
+ */
+bool hvgr_cq_resv_fence_has_ready_locked(struct hvgr_cq_ctx * const cq_ctx)
+{
+	struct hvgr_cq_resv_fence *rf = NULL;
+
+	if (unlikely(cq_ctx == NULL || cq_ctx->sw_wr_ctx == NULL ||
+		cq_ctx->resv_fence_list.next == NULL ||
+		list_empty(&cq_ctx->resv_fence_list)))
+		return false;
+
+	rf = list_first_entry(&cq_ctx->resv_fence_list,
+		struct hvgr_cq_resv_fence, node);
+	return hvgr_cq_ring_index_reached(cq_ctx->sw_wr_ctx->queue_get_index,
+		rf->submit_put_index);
+}
+
+/*
+ * Must be called with gdev->cq_dev.schedule_lock held.
  * Moves completed fences into done_list; caller MUST signal them outside schedule_lock.
  */
 void hvgr_cq_resv_fence_collect_locked(struct hvgr_cq_ctx * const cq_ctx,
@@ -490,6 +515,7 @@ void hvgr_cq_resv_fence_collect_locked(struct hvgr_cq_ctx * const cq_ctx,
 		if (!force_all && !hvgr_cq_ring_index_reached(get_idx, rf->submit_put_index))
 			continue;
 
+		list_del_init(&rf->active_node);
 		list_move_tail(&rf->node, done_list);
 		spin_lock(&hvgr_cq_resv_fence_lock);
 		rf->cq_ctx = NULL;
@@ -497,6 +523,107 @@ void hvgr_cq_resv_fence_collect_locked(struct hvgr_cq_ctx * const cq_ctx,
 			dma_fence_set_error(&rf->base, err);
 		spin_unlock(&hvgr_cq_resv_fence_lock);
 	}
+}
+
+static void hvgr_cq_resv_fence_watchdog_fn(struct work_struct *work)
+{
+	struct hvgr_cq_dev * const gcqctx =
+		container_of(work, struct hvgr_cq_dev, resv_fence_watchdog.work);
+	struct hvgr_device * const gdev =
+		container_of(gcqctx, struct hvgr_device, cq_dev);
+	struct hvgr_cq_resv_fence *rf = NULL;
+	struct hvgr_cq_resv_fence *tmp = NULL;
+	unsigned long flags;
+	bool has_timed_out = false;
+	bool has_remaining = false;
+
+	spin_lock_irqsave(&gcqctx->schedule_lock, flags);
+	if (gcqctx->active_resv_fences.next != NULL) {
+		list_for_each_entry_safe(rf, tmp, &gcqctx->active_resv_fences, active_node) {
+			struct hvgr_cq_ctx *cq_ctx = rf->cq_ctx;
+			int status = -1;
+			uint32_t qid = 0;
+			uint32_t chn = 0;
+			pid_t tgid = -1;
+			uint32_t cur_put = 0;
+			uint32_t cur_get = 0;
+			uint32_t target_put = rf->submit_put_index;
+
+			if (!time_after_eq(jiffies, rf->expire_jiffies)) {
+				has_remaining = true;
+				continue;
+			}
+
+			if (cq_ctx != NULL) {
+				status = (int)cq_ctx->status;
+				qid = cq_ctx->queue_id;
+				chn = cq_ctx->channel_id;
+				if (cq_ctx->ctx != NULL)
+					tgid = cq_ctx->ctx->tgid;
+				if (cq_ctx->sw_wr_ctx != NULL) {
+					cur_put = cq_ctx->sw_wr_ctx->queue_put_index;
+					cur_get = cq_ctx->sw_wr_ctx->queue_get_index;
+				}
+			}
+
+			list_del_init(&rf->active_node);
+			list_move_tail(&rf->node, &gcqctx->completed_resv_fences);
+			spin_lock(&hvgr_cq_resv_fence_lock);
+			rf->cq_ctx = NULL;
+			dma_fence_set_error(&rf->base, -ETIMEDOUT);
+			spin_unlock(&hvgr_cq_resv_fence_lock);
+
+			dev_warn_ratelimited(gdev->dev,
+				"hvgr resv_fence timeout (>%ums): tgid=%d qid=%u chn=%u status=%d target_put=%u cur_put=%u cur_get=%u\n",
+				HVGR_CQ_RESV_FENCE_TIMEOUT_MS,
+				(int)tgid, qid, chn, status, target_put, cur_put, cur_get);
+			has_timed_out = true;
+		}
+		if (!list_empty(&gcqctx->active_resv_fences))
+			has_remaining = true;
+	}
+	spin_unlock_irqrestore(&gcqctx->schedule_lock, flags);
+
+	if (has_timed_out)
+		hvgr_cq_resv_fence_flush_completed(gdev);
+
+	if (has_remaining)
+		schedule_delayed_work(&gcqctx->resv_fence_watchdog,
+			msecs_to_jiffies(HVGR_CQ_RESV_FENCE_WATCHDOG_MS));
+}
+
+void hvgr_cq_resv_fence_init(struct hvgr_device * const gdev)
+{
+	struct hvgr_cq_dev * const gcqctx = &gdev->cq_dev;
+
+	INIT_LIST_HEAD(&gcqctx->completed_resv_fences);
+	INIT_LIST_HEAD(&gcqctx->active_resv_fences);
+	INIT_DELAYED_WORK(&gcqctx->resv_fence_watchdog, hvgr_cq_resv_fence_watchdog_fn);
+}
+
+void hvgr_cq_resv_fence_term(struct hvgr_device * const gdev)
+{
+	struct hvgr_cq_dev * const gcqctx = &gdev->cq_dev;
+	struct hvgr_cq_resv_fence *rf = NULL;
+	struct hvgr_cq_resv_fence *tmp = NULL;
+	unsigned long flags;
+
+	cancel_delayed_work_sync(&gcqctx->resv_fence_watchdog);
+
+	spin_lock_irqsave(&gcqctx->schedule_lock, flags);
+	if (gcqctx->active_resv_fences.next != NULL) {
+		list_for_each_entry_safe(rf, tmp, &gcqctx->active_resv_fences, active_node) {
+			list_del_init(&rf->active_node);
+			list_move_tail(&rf->node, &gcqctx->completed_resv_fences);
+			spin_lock(&hvgr_cq_resv_fence_lock);
+			rf->cq_ctx = NULL;
+			dma_fence_set_error(&rf->base, -ECANCELED);
+			spin_unlock(&hvgr_cq_resv_fence_lock);
+		}
+	}
+	spin_unlock_irqrestore(&gcqctx->schedule_lock, flags);
+
+	hvgr_cq_resv_fence_flush_completed(gdev);
 }
 
 void hvgr_cq_resv_fence_flush_completed(struct hvgr_device * const gdev)
@@ -539,8 +666,10 @@ static struct dma_fence *hvgr_cq_get_or_create_resv_fence_locked(
 		return NULL;
 
 	INIT_LIST_HEAD(&rf->node);
+	INIT_LIST_HEAD(&rf->active_node);
 	rf->cq_ctx = cq_ctx;
 	rf->submit_put_index = put_idx;
+	rf->expire_jiffies = jiffies + msecs_to_jiffies(HVGR_CQ_RESV_FENCE_TIMEOUT_MS);
 	seqno = (uint32_t)atomic_inc_return(&ctx->ctx_cq.dma_fence_seqno);
 	dma_fence_init(&rf->base, &hvgr_cq_resv_fence_ops,
 		&hvgr_cq_resv_fence_lock, ctx->ctx_cq.dma_fence_ctx, seqno);
@@ -548,6 +677,9 @@ static struct dma_fence *hvgr_cq_get_or_create_resv_fence_locked(
 	/* One ref held by resv_fence_list, one ref returned to caller */
 	dma_fence_get(&rf->base);
 	list_add_tail(&rf->node, &cq_ctx->resv_fence_list);
+	list_add_tail(&rf->active_node, &ctx->gdev->cq_dev.active_resv_fences);
+	schedule_delayed_work(&ctx->gdev->cq_dev.resv_fence_watchdog,
+		msecs_to_jiffies(HVGR_CQ_RESV_FENCE_WATCHDOG_MS));
 	return &rf->base;
 }
 
@@ -629,9 +761,7 @@ long hvgr_ioctl_export_cq_sync_fd(struct hvgr_ctx * const ctx,
 		busy = (cq_ctx->status == CQ_STATUS_RUNNING) ||
 			(cq_ctx->status == CQ_STATUS_PENDING) ||
 			(cq_ctx->status == CQ_STATUS_STOPPING) ||
-			(cq_ctx->status == CQ_STATUS_STOPPED) ||
-			(cq_ctx->sw_wr_ctx->queue_put_index !=
-			 cq_ctx->sw_wr_ctx->queue_get_index);
+			(cq_ctx->status == CQ_STATUS_STOPPED);
 		if (!busy)
 			continue;
 
