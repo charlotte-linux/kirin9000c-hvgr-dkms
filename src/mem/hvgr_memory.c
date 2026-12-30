@@ -87,6 +87,9 @@ struct hvgr_mem_area *hvgr_mem_new_area(struct hvgr_mem_ctx * const pmem)
 	mutex_init(&area->map_lock);
 	area->map_cnt = 0;
 	atomic_set(&area->growable_pages, 0);
+	atomic_set(&area->gva_unmapped, 1);
+	INIT_LIST_HEAD(&area->publish_op.node);
+	INIT_LIST_HEAD(&area->close_op.node);
 #ifdef CONFIG_HVGR_SAMEVA_CACHE
 	RB_CLEAR_NODE(&(area->cache_node));
 	INIT_LIST_HEAD(&(area->child));
@@ -751,6 +754,69 @@ static void hvgr_mem_jit_pool_init(struct hvgr_ctx * const ctx)
 #endif
 }
 
+void hvgr_mem_drain_sameva_ops_locked(struct hvgr_mem_ctx * const pmem)
+{
+	struct hvgr_ctx *ctx;
+	struct hvgr_sameva_op *sop, *tmp;
+
+	if (unlikely(pmem == NULL))
+		return;
+
+	ctx = container_of(pmem, struct hvgr_ctx, mem_ctx);
+	for (;;) {
+		LIST_HEAD(local);
+
+		spin_lock(&pmem->sameva_lock);
+		if (!list_empty(&pmem->sameva_ops_list))
+			list_splice_init(&pmem->sameva_ops_list, &local);
+		spin_unlock(&pmem->sameva_lock);
+
+		if (list_empty(&local))
+			break;
+
+		list_for_each_entry_safe(sop, tmp, &local, node) {
+			struct hvgr_mem_area *area = sop->area;
+			uint8_t op = sop->op;
+
+			list_del_init(&sop->node);
+			if (unlikely(area == NULL))
+				continue;
+
+			if (op == HVGR_SAMEVA_OP_PUBLISH) {
+				area->node.key = area->gva;
+				area->node.size = area->max_pages << PAGE_SHIFT;
+				(void)hvgr_kv_add(&pmem->area_rec, &area->node);
+				hvgr_mem_uva_range_insert(ctx, area);
+			} else if (op == HVGR_SAMEVA_OP_CLOSE) {
+				bool drop_last = atomic_dec_and_test(&area->ref_cnt);
+
+				if (area->property == HVGR_MEM_PROPERTY_SAME_VA &&
+					area->user_buf && !area->freed) {
+					(void)hvgr_mem_free_area_nolock(ctx, area);
+				} else if (drop_last && area->freed) {
+					if (area->page_not_free) {
+						hvgr_kv_del(&pmem->free_rec, area->node.key);
+						area->page_not_free = false;
+					}
+					if (area->page_array != NULL && area->zone &&
+						area->zone->pmem)
+						(void)hvgr_mem_free_pages(area);
+					hvgr_mem_delete_area(area);
+				}
+			}
+		}
+	}
+}
+
+static void hvgr_mem_sameva_work_fn(struct work_struct *work)
+{
+	struct hvgr_mem_ctx *pmem = container_of(work, struct hvgr_mem_ctx, sameva_work);
+
+	mutex_lock(&pmem->area_mutex);
+	hvgr_mem_drain_sameva_ops_locked(pmem);
+	mutex_unlock(&pmem->area_mutex);
+}
+
 long hvgr_mem_init_proc(struct hvgr_ctx * const ctx)
 {
 	struct hvgr_mem_ctx *pmem = NULL;
@@ -780,6 +846,9 @@ long hvgr_mem_init_proc(struct hvgr_ctx * const ctx)
 	mutex_init(&pmem->area_mutex);
 	mutex_init(&pmem->mmap_mutex);
 	mutex_init(&pmem->profile_mutex);
+	spin_lock_init(&pmem->sameva_lock);
+	INIT_LIST_HEAD(&pmem->sameva_ops_list);
+	INIT_WORK(&pmem->sameva_work, hvgr_mem_sameva_work_fn);
 	atomic_set(&pmem->used_pages, 0);
 	atomic_set(&pmem->used_growable_pages, 0);
 	atomic_set(&pmem->used_pt_pages, 0);
@@ -924,6 +993,7 @@ void hvgr_mem_free_area_when_gpu_fault(struct hvgr_ctx * const ctx, uint64_t pro
 	struct hvgr_mem_ctx * const pmem = &ctx->mem_ctx;
 
 	mutex_lock(&pmem->area_mutex);
+	hvgr_mem_drain_sameva_ops_locked(pmem);
 	if (!hvgr_kv_is_empty(&pmem->area_rec)) {
 		hvgr_debug(ctx->gdev, HVGR_MEM, "ctx_%u free prot %u when gpu fault.", ctx->id, prot);
 		hvgr_mem_free_area_by_property(ctx, &pmem->area_rec, prot);
@@ -936,6 +1006,7 @@ void hvgr_mem_unbind_all_when_gpu_fault(struct hvgr_ctx * const ctx, uint64_t pr
 	struct hvgr_mem_ctx * const pmem = &ctx->mem_ctx;
 
 	mutex_lock(&pmem->area_mutex);
+	hvgr_mem_drain_sameva_ops_locked(pmem);
 	if (!hvgr_kv_is_empty(&pmem->area_rec)) {
 		hvgr_debug(ctx->gdev, HVGR_MEM, "ctx_%u unbind prot %u when gpu fault.", ctx->id, prot);
 		hvgr_mem_unbind_all_area_by_property(ctx, &pmem->area_rec, prot);
@@ -967,7 +1038,10 @@ void hvgr_mem_term_proc(struct hvgr_ctx * const ctx)
 	unregister_shrinker(&pmem->jit_shrink);
 #endif
 
+	flush_work(&pmem->sameva_work);
+
 	mutex_lock(&pmem->area_mutex);
+	hvgr_mem_drain_sameva_ops_locked(pmem);
 	if (!hvgr_kv_is_empty(&pmem->area_rec)) {
 		hvgr_info(ctx->gdev, HVGR_MEM, "ctx_%u alloc memory not free", ctx->id);
 		hvgr_mem_free_leak_area(ctx, &pmem->area_rec);
@@ -1541,28 +1615,33 @@ static void hvgr_mem_vm_close(struct vm_area_struct *vma)
 	if (vma->vm_private_data != NULL) {
 		area = (struct hvgr_mem_area *) vma->vm_private_data;
 		vma->vm_private_data = NULL;
-#ifndef CONFIG_LIBLINUX
+		/* Tear down GPU MMU synchronously under area->map_lock while mm->mmap_lock
+		 * still prevents UVA reuse (uses leaf mmu_mutex only, never area_mutex).
+		 * Holding area->map_lock also serializes against a concurrent hvgr_mem_sameva_free()
+		 * so mm->mmap_lock cannot be released before GPU PTE teardown finishes. */
 		mutex_lock(&area->map_lock);
+#ifndef CONFIG_LIBLINUX
 		area->map_cnt--;
-		mutex_unlock(&area->map_lock);
 #endif
+		if (area->property == HVGR_MEM_PROPERTY_SAME_VA &&
+			area->user_buf && area->gva >= (1UL << 20) &&
+			atomic_xchg(&area->gva_unmapped, 1) == 0)
+			hvgr_mem_unmap_gva(area);
+		mutex_unlock(&area->map_lock);
+
 		if (area->property == HVGR_MEM_PROPERTY_SAME_VA ||
 			area->property == HVGR_MEM_PROPERTY_DRIVER) {
-			bool drop_last = atomic_dec_and_test(&area->ref_cnt);
+			if (area->zone != NULL && area->zone->pmem != NULL) {
+				struct hvgr_mem_ctx *pmem = area->zone->pmem;
 
-			if (area->property == HVGR_MEM_PROPERTY_SAME_VA &&
-				area->user_buf && !area->freed &&
-				vma->vm_file != NULL && vma->vm_file->private_data != NULL) {
-				ctx = (struct hvgr_ctx *) vma->vm_file->private_data;
-				(void)hvgr_mem_free(ctx, area->gva);
-			} else if (drop_last && area->freed) {
-				if (area->page_not_free && area->zone && area->zone->pmem) {
-					struct hvgr_ctx *fctx = container_of(area->zone->pmem,
-						struct hvgr_ctx, mem_ctx);
-					(void)hvgr_mem_free_pages(area);
-					(void)fctx;
+				spin_lock(&pmem->sameva_lock);
+				if (list_empty(&area->close_op.node)) {
+					area->close_op.area = area;
+					area->close_op.op = HVGR_SAMEVA_OP_CLOSE;
+					list_add_tail(&area->close_op.node, &pmem->sameva_ops_list);
 				}
-				hvgr_mem_delete_area(area);
+				spin_unlock(&pmem->sameva_lock);
+				schedule_work(&pmem->sameva_work);
 			}
 		}
 	}
@@ -1831,19 +1910,17 @@ int hvgr_mem_mmap(struct hvgr_ctx * const ctx, struct vm_area_struct *vma)
 
 		if (area->property == HVGR_MEM_PROPERTY_SAME_VA ||
 			area->property == HVGR_MEM_PROPERTY_DRIVER) {
-			mutex_lock(&ctx->mem_ctx.area_mutex);
+			bool published = false;
+
 			if (area->property == HVGR_MEM_PROPERTY_SAME_VA) {
 				if (!hvgr_mem_map_gva(area)) {
-					mutex_unlock(&ctx->mem_ctx.area_mutex);
+					vma->vm_private_data = NULL;
 					hvgr_err(ctx->gdev, HVGR_MEM,
 						"ctx_%u map gva fail 0x%lx", ctx->id, area->gva);
 					return -ENOMEM;
 				}
+				atomic_set(&area->gva_unmapped, 0);
 			}
-			area->node.key = area->gva;
-			area->node.size = area->max_pages << PAGE_SHIFT;
-			(void)hvgr_kv_add(&ctx->mem_ctx.area_rec, &area->node);
-			hvgr_mem_uva_range_insert(ctx, area);
 
 			if (ctx->ctx_cq.semp_info.semp_buffer == area)
 				ctx->ctx_cq.semp_info.semp_uva = area->uva;
@@ -1854,7 +1931,40 @@ int hvgr_mem_mmap(struct hvgr_ctx * const ctx, struct vm_area_struct *vma)
 					ctx->ctx_cq.cq_ctx[i].sw_ctx_addr = area->uva;
 			}
 			atomic_inc(&area->ref_cnt);
-			mutex_unlock(&ctx->mem_ctx.area_mutex);
+
+			/* Never block on area_mutex while holding mm->mmap_lock: ioctl paths
+			 * hold area_mutex across vm_mmap/vm_munmap/hvgr_mem_zap_ptes. Fast-path
+			 * with trylock when uncontended and FIFO-empty; otherwise enqueue to
+			 * sameva_ops_list (drained before any area_rec lookup or by sameva_work). */
+			if (mutex_trylock(&ctx->mem_ctx.area_mutex)) {
+				spin_lock(&ctx->mem_ctx.sameva_lock);
+				if (list_empty(&ctx->mem_ctx.sameva_ops_list)) {
+					published = true;
+				} else {
+					area->publish_op.area = area;
+					area->publish_op.op = HVGR_SAMEVA_OP_PUBLISH;
+					list_add_tail(&area->publish_op.node,
+						&ctx->mem_ctx.sameva_ops_list);
+				}
+				spin_unlock(&ctx->mem_ctx.sameva_lock);
+				if (published) {
+					area->node.key = area->gva;
+					area->node.size = area->max_pages << PAGE_SHIFT;
+					(void)hvgr_kv_add(&ctx->mem_ctx.area_rec, &area->node);
+					hvgr_mem_uva_range_insert(ctx, area);
+				}
+				mutex_unlock(&ctx->mem_ctx.area_mutex);
+				if (!published)
+					schedule_work(&ctx->mem_ctx.sameva_work);
+			} else {
+				area->publish_op.area = area;
+				area->publish_op.op = HVGR_SAMEVA_OP_PUBLISH;
+				spin_lock(&ctx->mem_ctx.sameva_lock);
+				list_add_tail(&area->publish_op.node,
+					&ctx->mem_ctx.sameva_ops_list);
+				spin_unlock(&ctx->mem_ctx.sameva_lock);
+				schedule_work(&ctx->mem_ctx.sameva_work);
+			}
 		}
 		return 0;
 	}

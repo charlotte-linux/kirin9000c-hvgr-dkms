@@ -66,4 +66,6 @@ struct hvgr_mem_area *hvgr_mem_zone_find_area_by_uva(
 
 struct hvgr_mem_area *hvgr_mem_zone_find_area_by_uva_range(
 	struct hvgr_mem_ctx * const pmem, uint64_t uva);
+
+void hvgr_mem_drain_sameva_ops_locked(struct hvgr_mem_ctx * const pmem);
 #endif

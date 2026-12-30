@@ -13,6 +13,8 @@
 #include <linux/mm.h>
 #include <linux/list.h>
 #include <linux/mutex.h>
+#include <linux/spinlock.h>
+#include <linux/workqueue.h>
 #include <linux/atomic.h>
 #include <linux/dma-mapping.h>
 #include <linux/shrinker.h>
@@ -200,7 +202,18 @@ struct hvgr_mem_area {
 	uint32_t map_cnt;
 	struct mutex map_lock;
 	bool page_not_free;
+
+	/* Deferred SAME_VA/DRIVER publish & vm_close tracking (breaks mmap_lock <-> area_mutex AB-BA) */
+	atomic_t gva_unmapped;
+	struct hvgr_sameva_op {
+		struct list_head node;
+		struct hvgr_mem_area *area;
+		uint8_t op;
+	} publish_op, close_op;
 };
+
+#define HVGR_SAMEVA_OP_PUBLISH  1u
+#define HVGR_SAMEVA_OP_CLOSE    2u
 
 struct hvgr_mem_area_va {
 	uint64_t uva;   /* Userspace virtual address */
@@ -350,6 +363,11 @@ struct hvgr_mem_ctx {
 	struct rb_root_cached itree;
 
 	struct mutex mmap_mutex;
+
+	/* FIFO deferred publish/close queue for SAME_VA/DRIVER mmap/munmap */
+	spinlock_t sameva_lock;
+	struct list_head sameva_ops_list;
+	struct work_struct sameva_work;
 
 	struct list_head jit_pool_head;
 	struct list_head jit_using_head;

@@ -114,6 +114,7 @@ struct hvgr_mem_area *hvgr_mem_zone_find_area_by_gva(
 	if (unlikely(pmem == NULL))
 		return NULL;
 
+	hvgr_mem_drain_sameva_ops_locked(pmem);
 	return hvgr_mem_zone_find_area_va(&pmem->area_rec, gva);
 }
 
@@ -123,6 +124,7 @@ struct hvgr_mem_area *hvgr_mem_zone_find_area_by_gva_range(
 	if (unlikely(pmem == NULL))
 		return NULL;
 
+	hvgr_mem_drain_sameva_ops_locked(pmem);
 	return hvgr_mem_zone_find_area_va_range(&pmem->area_rec, gva);
 }
 

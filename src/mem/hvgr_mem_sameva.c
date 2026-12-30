@@ -56,8 +56,12 @@ static bool hvgr_mem_sameva_alloc(struct hvgr_mem_zone * const zone,
 static bool hvgr_mem_sameva_free(struct hvgr_mem_zone * const zone,
 	struct hvgr_mem_area * const area)
 {
-	if (area->gva >= (1UL << 20))
-		hvgr_mem_unmap_gva(area);
+	if (area->gva >= (1UL << 20)) {
+		mutex_lock(&area->map_lock);
+		if (atomic_xchg(&area->gva_unmapped, 1) == 0)
+			hvgr_mem_unmap_gva(area);
+		mutex_unlock(&area->map_lock);
+	}
 	(void)hvgr_mem_free_va(area);
 	(void)hvgr_mem_free_pages(area);
 

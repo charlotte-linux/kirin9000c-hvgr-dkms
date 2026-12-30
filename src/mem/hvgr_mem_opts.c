@@ -24,6 +24,7 @@
 #include "hvgr_asid_api.h"
 #include "hvgr_log_api.h"
 #include "hvgr_mem_interval_tree.h"
+#include "hvgr_mem_zone.h"
 
 bool hvgr_mem_opt_init(struct hvgr_mem_zone * const zone,
 	void * const para)
@@ -395,6 +396,7 @@ uint64_t hvgr_mem_alloc_va(struct hvgr_mem_area * const area, bool need_map)
 	}
 
 	addr = vm_mmap(ctx->kfile, 0, size, prot, MAP_SHARED, pg_offset);
+	hvgr_mem_drain_sameva_ops_locked(pmem);
 	if (IS_ERR_VALUE(addr) || !hvgr_mem_uva_check_valid(ctx, addr, size)) {
 		hvgr_err(ctx->gdev, HVGR_MEM, "ctx_%u map va fail errno=%d prot=0x%lx size=0x%lx",
 			ctx->id, addr, prot, size);
