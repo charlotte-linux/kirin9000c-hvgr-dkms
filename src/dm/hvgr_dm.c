@@ -21,6 +21,10 @@
 #include <linux/mman.h>
 #include <linux/io.h>
 #include <linux/rcupdate.h>
+#include <linux/version.h>
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 1, 0)
+#include <linux/maple_tree.h>
+#endif
 
 #include "hvgr_version.h"
 #include "hvgr_gpu_id.h"
@@ -31,6 +35,7 @@
 
 #include "hvgr_dm_api.h"
 #include "hvgr_mem_api.h"
+#include "mem/hvgr_mem_opts.h"
 #include "hvgr_sch_api.h"
 #include "hvgr_pm_api.h"
 #include "hvgr_log_api.h"
@@ -353,6 +358,48 @@ static int hvgr_check_flags(int flags)
 	return 0;
 }
 
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 1, 0)
+/*
+ * Huawei's B250 libhvgr.so Base::BaseMemory::FreeMemory(va, pages) hardcodes a
+ * SAME_VA upper ceiling of 0x70dffff000: any address above that ceiling is
+ * misclassified as GPU_MEM and freed via HVGR_IOCTL_FREE_MEM without munmap(),
+ * leaving the VMA mapped (ref_cnt > 0) and leaking 100% of physical pages until
+ * process exit. Keep SAME_VA / DRIVER mappings strictly below 0x6f00000000
+ * (below both the 4GVA window at 0x6f00000000..0x7000000000 and 0x70dffff000).
+ */
+#define HVGR_SAMEVA_HIGH_LIMIT  0x6f00000000UL
+#define HVGR_SAMEVA_LOW_LIMIT   0x100000UL
+
+static bool hvgr_is_sameva_mmap(struct file *filp, unsigned long pgoff)
+{
+	struct hvgr_ctx *ctx;
+	unsigned int area_index;
+	bool is_sameva = false;
+
+	if (pgoff < PFN_DOWN(HVGR_MEM_BITMAP_BASE_OFFSET))
+		return false;
+
+	area_index = (unsigned int)(pgoff - PFN_DOWN(HVGR_MEM_BITMAP_BASE_OFFSET));
+	if (area_index >= BITS_PER_LONG)
+		return false;
+
+	ctx = hvgr_get_ctx(filp);
+	if (ctx == NULL)
+		return false;
+
+	mutex_lock(&ctx->mem_ctx.mmap_mutex);
+	if (ctx->mem_ctx.pend_areas[area_index] != NULL) {
+		uint64_t prop = ctx->mem_ctx.pend_areas[area_index]->property;
+
+		is_sameva = (prop == HVGR_MEM_PROPERTY_SAME_VA ||
+			     prop == HVGR_MEM_PROPERTY_DRIVER);
+	}
+	mutex_unlock(&ctx->mem_ctx.mmap_mutex);
+	(void)kref_put(&ctx->ctx_kref, hvgr_ctx_kref_release);
+	return is_sameva;
+}
+#endif
+
 unsigned long hvgr_get_unmapped_area(struct file *filp, unsigned long addr, unsigned long len, unsigned long pgoff, 
 	unsigned long flags)
 {
@@ -377,6 +424,68 @@ unsigned long hvgr_get_unmapped_area(struct file *filp, unsigned long addr, unsi
 		}
 		return -ENOMEM;
 	}
+
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 1, 0)
+	if (hvgr_is_sameva_mmap(filp, pgoff)) {
+		unsigned long aligned_len = PAGE_ALIGN(len);
+		unsigned long low_limit = HVGR_SAMEVA_LOW_LIMIT;
+		unsigned long high_limit = HVGR_SAMEVA_HIGH_LIMIT;
+		unsigned int tries;
+
+		if (aligned_len == 0 || aligned_len > high_limit - low_limit)
+			return -ENOMEM;
+
+		if (current->mm->mmap_base > low_limit &&
+		    current->mm->mmap_base < high_limit)
+			high_limit = current->mm->mmap_base;
+
+		if (addr != 0 && addr >= low_limit &&
+		    addr <= high_limit - aligned_len) {
+			unsigned long uva;
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 10, 0)
+			uva = mm_get_unmapped_area(current->mm, filp, addr, len, pgoff, flags);
+#else
+			uva = current->mm->get_unmapped_area(filp, addr, len, pgoff, flags);
+#endif
+			if (!IS_ERR_VALUE(uva) && uva <= HVGR_SAMEVA_HIGH_LIMIT - aligned_len)
+				return uva;
+		}
+
+		for (tries = 0; tries < 32; tries++) {
+			MA_STATE(mas, &current->mm->mm_mt, 0, 0);
+			unsigned long gap_end, cand, uva, step;
+
+			if (high_limit <= low_limit || aligned_len > high_limit - low_limit)
+				break;
+			if (mas_empty_area_rev(&mas, low_limit, high_limit - 1, aligned_len))
+				break;
+
+			gap_end = mas.last + 1;
+			if (gap_end < aligned_len || gap_end - aligned_len < low_limit)
+				break;
+			cand = (gap_end - aligned_len) & PAGE_MASK;
+			if (cand < mas.index || cand < low_limit) {
+				if (mas.index <= low_limit)
+					break;
+				high_limit = mas.index;
+				continue;
+			}
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 10, 0)
+			uva = mm_get_unmapped_area(current->mm, filp, cand, len, pgoff, flags);
+#else
+			uva = current->mm->get_unmapped_area(filp, cand, len, pgoff, flags);
+#endif
+			if (!IS_ERR_VALUE(uva) && uva <= HVGR_SAMEVA_HIGH_LIMIT - aligned_len)
+				return uva;
+
+			step = max_t(unsigned long, aligned_len, 256UL << PAGE_SHIFT);
+			if (cand <= low_limit + step)
+				break;
+			high_limit = cand - step;
+		}
+		return -ENOMEM;
+	}
+#endif
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 10, 0)
 	return mm_get_unmapped_area(current->mm, filp, addr, len, pgoff, flags);
 #else
